@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __version__, active, discovery, report, runner
-from .context import ALL_STAGES, EXTERNAL_TOOLS, PASSIVE, PROFILES, Ctx
+from .context import ALL_STAGES, EXTERNAL_TOOLS, NO_TARGET_TRAFFIC, PROFILES, Ctx
 from .db import DB
 from .runner import say
 from .scope import Scope
@@ -36,8 +36,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-n", "--name", help="workspace name (default: the target, or the list file's name)")
     p.add_argument("-o", "--output", default="data", metavar="DIR", help="base data directory (default: data)")
     p.add_argument("-p", "--profile", choices=sorted(PROFILES), default="default",
-                   help="passive: no traffic to the target; default: + nmap, httprobe, httpx, whatweb, "
-                        "katana, aquatone; full: + dnsgen/massdns, ffuf and nuclei")
+                   help="passive: no traffic to the target; default: + nmap, httpx, screenshots, whatweb, "
+                        "katana; full: + amass, dnsgen/massdns, ffuf and nuclei")
     p.add_argument("--skip", default="", metavar="STAGES", help="comma-separated stages to leave out")
     p.add_argument("--only", default="", metavar="STAGES", help="run only these stages (overrides the profile)")
     p.add_argument("--scope", metavar="FILE", help="scope file; default is each domain with its subdomains and each IP")
@@ -54,7 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--nmap-timeout", type=int, default=90, metavar="MIN", help="nmap: stop after MIN minutes")
     p.add_argument("--amass-timeout", type=int, default=5, metavar="MIN", help="amass: minutes per domain (default: 5)")
     p.add_argument("--archive-timeout", type=int, default=15, metavar="MIN",
-                   help="waybackurls/gau: stop after MIN minutes (default: 15)")
+                   help="gau: stop after MIN minutes (default: 15)")
     p.add_argument("--all-sources", action="store_true", help="subfinder: use all sources (slower)")
     p.add_argument("--crawl-depth", type=int, default=2, metavar="N", help="katana: crawl depth (default: 2)")
     p.add_argument("--permute-seeds", type=int, default=200, metavar="N", help="dnsgen: names to permute (default: 200)")
@@ -75,6 +75,18 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+SUBFINDER_KEYS = Path.home() / ".config" / "subfinder" / "provider-config.yaml"
+
+
+def subfinder_keys() -> int:
+    """Number of API keys in subfinder's provider file (list items under a provider)."""
+    try:
+        text = SUBFINDER_KEYS.read_text(errors="replace")
+    except OSError:
+        return 0
+    return len(re.findall(r"^\s*-\s*[^\s#]", text, re.M))
+
+
 def doctor() -> int:
     missing = 0
     for name in EXTERNAL_TOOLS:
@@ -82,9 +94,13 @@ def doctor() -> int:
         missing += not path
         say(f"  {name:<12} {path or 'MISSING  ->  ' + runner.INSTALL_HINTS[name]}")
     chrome = runner.find_chrome()
-    say(f"  {'chromium':<12} {chrome or 'MISSING  ->  sudo apt install chromium   (needed by aquatone)'}")
+    say(f"  {'chromium':<12} {chrome or 'MISSING  ->  sudo apt install chromium   (needed for screenshots)'}")
     say(f"  {'crt.sh':<12} built in (no install needed)")
     say(f"\n{missing} tool(s) missing. Missing tools are skipped during a run." if missing else "\nAll tools found.")
+    if runner.find_tool("subfinder") and not subfinder_keys():
+        say(f"\nwarning: subfinder has no API keys in {SUBFINDER_KEYS}, so it only uses its free sources.\n"
+            "         Free-tier keys (GitHub, SecurityTrails, Chaos, VirusTotal, Shodan) find many more names:\n"
+            "         https://docs.projectdiscovery.io/tools/subfinder/install#post-install-configuration")
     return 0
 
 
@@ -182,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     label = re.sub(r"[^A-Za-z0-9._-]", "_", label)
 
     say(f"reconwatch {__version__}")
-    if enabled - set(PASSIVE) and not args.authorized and not _confirm([t.value for t in targets]):
+    if enabled - NO_TARGET_TRAFFIC and not args.authorized and not _confirm([t.value for t in targets]):
         say("Aborted: authorisation not confirmed.")
         return 1
 
@@ -214,12 +230,11 @@ def main(argv: list[str] | None = None) -> int:
             ("Permutations", discovery.permute_stage),
             ("DNS resolution", discovery.resolve_stage),
             ("Port scan", active.nmap_stage),
-            ("Web probing", active.probe_stage),
+            ("Web probing and screenshots", active.probe_stage),
             ("Technology fingerprinting", active.whatweb_stage),
             ("URL collection", active.urls_stage),
             ("Content discovery", active.ffuf_stage),
             ("Vulnerability checks", active.nuclei_stage),
-            ("Screenshots", active.aquatone_stage),
         ):
             say(f"== {title}")
             stage(ctx)

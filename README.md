@@ -14,12 +14,12 @@ the bugs are.
         │
         ▼
  whois ─► subfinder ┐
-          assetfinder├─► scope ─► dnsgen + massdns ─► dnsx ─► nmap ─► httprobe ─► httpx ─► whatweb
-          amass      │   filter    (permutations)    resolve   ports    alive?     detail    tech
-          crt.sh    ─┘                                                     │
-                                                                           ▼
-   report.html / report.md ◄─ diff ◄─ aquatone ◄─ nuclei ◄─ ffuf ◄─ waybackurls, gau, katana
-   summary.json, webhook     SQLite   screenshots  checks    paths    URLs + parameter tagging
+          assetfinder├─► scope ─► dnsgen + massdns ─► dnsx ─► nmap ─► httpx ─────────► whatweb
+          crt.sh     │   filter    (permutations)    resolve   ports   probe, detail,    tech
+          amass     ─┘                                                 screenshots        │
+                                                                                          ▼
+   report.html / report.md ◄─ diff ◄─ nuclei ◄─ ffuf ◄─ gau, katana
+   summary.json, webhook     SQLite   checks    paths    URLs + parameter tagging
 ```
 
 Pure Python standard library. No `pip install` needed.
@@ -35,12 +35,16 @@ The report above is from the built-in lab; the full files are in [`examples/`](e
 ## Install
 
 ```bash
-./install.sh            # Go tools and aquatone into your home directory
+./install.sh            # Go tools into your home directory
 ./install.sh --apt      # also the packaged tools, with sudo apt
 python3 -m reconwatch --doctor
 ```
 
 A missing tool never stops a run: its stage is skipped and the report says so.
+
+subfinder finds far more with API keys. `--doctor` warns when
+`~/.config/subfinder/provider-config.yaml` has none; the free tiers of GitHub,
+SecurityTrails, Chaos, VirusTotal and Shodan are worth adding.
 
 Optional, to get a `reconwatch` command: `pipx install .` (or `pip install -e .` in a venv).
 
@@ -53,7 +57,7 @@ python3 -m reconwatch example.com
 # No traffic to the target at all (whois, passive sources, DNS, archives)
 python3 -m reconwatch example.com -p passive
 
-# Everything, including permutation brute force, ffuf and nuclei
+# Everything, including amass, permutation brute force, ffuf and nuclei
 python3 -m reconwatch example.com -p full
 
 # An IP, a network, a service on a specific port, or a mix
@@ -67,7 +71,7 @@ python3 -m reconwatch -l targets.txt -n acme
 python3 -m reconwatch example.com --scope scope.txt -H 'X-Bug-Bounty: yourname' --rate-limit 10
 
 # Pick stages yourself
-python3 -m reconwatch example.com --skip amass,aquatone
+python3 -m reconwatch example.com --skip whatweb,screenshots
 python3 -m reconwatch example.com --only subfinder,dnsx,httpx
 ```
 
@@ -85,30 +89,39 @@ from whatever was collected.
 
 | Profile | Stages | Traffic to the target |
 | --- | --- | --- |
-| `passive` | whois, subfinder, assetfinder, amass, crt.sh, dnsx, waybackurls, gau | none (DNS lookups only) |
-| `default` | passive + nmap, httprobe, httpx, whatweb, katana, aquatone | yes |
-| `full` | default + dnsgen/massdns, ffuf, nuclei | yes, noisy |
+| `passive` | whois, subfinder, assetfinder, crt.sh, dnsx, gau | none (DNS lookups only) |
+| `default` | passive + nmap, httpx, screenshots, whatweb, katana | yes |
+| `full` | default + amass, dnsgen/massdns, ffuf, nuclei | yes, noisy |
 
 ### What each tool does here
 
 | Stage | Tool | Job |
 | --- | --- | --- |
 | Ownership | whois | Registrar, organisation, name servers; for IPs the network range and owner |
-| Subdomains | subfinder, assetfinder, amass, crt.sh | Passive sources, run in parallel and merged; the report shows which source found each name |
+| Subdomains | subfinder, assetfinder, crt.sh, amass | Passive sources, run in parallel and merged; the report shows which source found each name. amass is slow for what it adds, so it runs in `full` only |
 | Permutations | dnsgen + massdns | Generate likely names from known ones (`api` → `api-dev`, `staging-api`) and resolve them in bulk; wildcard answers are filtered out |
 | Resolution | dnsx | A and CNAME records, CDN detection; a CNAME that does not resolve is flagged as a takeover candidate. Names that only match wildcard DNS are flagged and not probed unless two sources agree on them |
-| Ports | nmap | Top ports with service detection on every non-CDN IP |
-| Web probing | httprobe, then httpx | httprobe quickly finds what answers; httpx adds status, title, server and technologies. Web ports nmap found (8080, 8443, ...) are probed too |
+| Ports | nmap | Top ports with service detection on non-CDN IPs, up to `--max-ips` per run |
+| Web probing | httpx | Finds what answers and records status, title, server and technologies. Web ports nmap found (8080, 8443, ...) are probed too |
+| Screenshots | httpx + Chromium | The same httpx pass renders each live page, so screenshots obey `-H` and `--rate-limit`; a thumbnail goes in the HTML report |
 | Fingerprinting | whatweb | Technology and version detail (stealth level 1, one request per host) |
-| URLs | waybackurls, gau, katana | Archived URLs plus a live crawl with JavaScript parsing |
-| Content discovery | ffuf | Common paths on the most promising hosts, with auto-calibration |
+| URLs | gau, katana | Archived URLs (Wayback Machine, Common Crawl, OTX, urlscan) plus a live crawl with JavaScript parsing |
+| Content discovery | ffuf | Common paths on up to `--ffuf-hosts` services per run, with auto-calibration |
 | Vulnerability checks | nuclei | Known exposures, misconfigurations and takeovers; `dos`, `intrusive` and `fuzz` templates excluded, out-of-band checks off |
-| Screenshots | aquatone | A thumbnail of every live service in the HTML report |
 
 URLs are reduced to endpoints (`?id=1` and `?id=2` are one endpoint) and tagged
 by parameter and path names: `idor`, `sqli`, `lfi`, `redirect/ssrf`, `rce`,
-`sensitive-file`, `api`, `admin`, `auth`, `upload`. Tags are leads for manual
-testing in Burp, not findings.
+`sensitive-file`, `api`, `admin`, `auth`, `upload`. The report lists them best
+lead first (`rce` and `sensitive-file` at the top, `auth` at the bottom). Tags
+are leads for manual testing in Burp, not findings.
+
+### New assets first
+
+nmap and ffuf are capped per run (`--max-ips`, `--ffuf-hosts`). When there is
+more than the cap, what has never been scanned or fuzzed goes first, newest
+asset first, and the rest follows oldest first. A new host is therefore always
+covered in the run that finds it, and repeated runs rotate through everything
+else instead of hitting the same hosts each time.
 
 ### Scope
 
@@ -127,8 +140,8 @@ sources are dropped before any active tool runs, and exclusions always win.
 | `--skip`, `--only` | | Choose stages by name |
 | `--scope FILE`, `-x PATTERN` | | Scope rules and exclusions |
 | `-y` | | Confirm authorisation without the prompt (needed in cron) |
-| `-H 'Name: value'` | | Header sent by httpx, whatweb, katana and ffuf |
-| `--rate-limit N` | 50 | Requests per second for httpx, katana and ffuf |
+| `-H 'Name: value'` | | Header sent by httpx (screenshots included), whatweb, katana, ffuf and nuclei |
+| `--rate-limit N` | 50 | Requests per second for httpx, katana, ffuf and nuclei |
 | `--top-ports N`, `--max-ips N` | 1000, 50 | nmap breadth |
 | `--resolvers FILE` | system resolver | DNS resolvers for dnsx and massdns |
 | `--wordlist FILE`, `--ffuf-hosts N` | common.txt, 10 | ffuf input and breadth |
@@ -148,7 +161,7 @@ data/<workspace>/
     summary.json               everything in machine-readable form
     pipeline.log               exact commands run and each tool's stderr
     hosts_all.txt  hosts_resolved.txt  live_urls.txt  urls_all.txt
-    subdomains/ whois/ urls/ ffuf/ aquatone/ nmap.xml httpx.jsonl nuclei.jsonl ...   raw tool output
+    subdomains/ whois/ urls/ ffuf/ httpx_store/ nmap.xml httpx.jsonl nuclei.jsonl ...   raw tool output
 ```
 
 ## Try it on the built-in lab
@@ -167,7 +180,7 @@ python3 -m reconwatch 127.0.0.1:8765 -y -p full       # terminal 2
 | `reconwatch/scope.py` | Include and exclude rules for names and networks |
 | `reconwatch/runner.py` | Finding tools, running them without a shell, timeouts, Ctrl-C |
 | `reconwatch/discovery.py` | whois, subdomain sources, permutations, DNS |
-| `reconwatch/active.py` | nmap, probing, whatweb, URL collection and tagging, ffuf, nuclei, aquatone |
+| `reconwatch/active.py` | nmap, probing and screenshots, whatweb, URL collection and tagging, ffuf, nuclei |
 | `reconwatch/db.py` | SQLite state used for the run-to-run diff |
 | `reconwatch/report.py` | Diff, "worth a manual look" heuristics, Markdown and HTML |
 
@@ -199,14 +212,15 @@ The suite uses fake versions of every tool, so it needs no network.
 
 ## Known limits
 
-- aquatone has been unmaintained since 2019; if screenshots stop working with a
-  newer Chromium, skip it (`--skip aquatone`) or swap in gowitness.
+- Screenshots need a ProjectDiscovery httpx with `-screenshot` (v1.3 or newer)
+  and a local Chromium. nmap and whatweb do not follow `--rate-limit`.
 - CDN-fronted hosts are not port scanned, and IPv6 addresses are not scanned.
 - Wildcard detection tests the root domain only; a wildcard on a deeper label
   (`*.dev.example.com`) is not recognised.
 - nuclei matches are template hits, not confirmed bugs. Verify by hand before
   reporting anything.
-- ffuf and nmap are capped (`--ffuf-hosts`, `--max-ips`) to keep runs polite.
+- ffuf and nmap are capped (`--ffuf-hosts`, `--max-ips`) to keep runs polite;
+  with more assets than the cap, full coverage takes several runs.
 
 ## Legal
 

@@ -187,9 +187,12 @@ def subdomain_stage(ctx: Ctx) -> None:
                  + (["-all"] if opts.all_sources else []), 900, False),
         tool_job("assetfinder", lambda b, d, o: [b, "-subs-only", d], 300, True),
     ]
-    amass = ctx.tool("amass")
-    if amass:
-        jobs.append(amass_job(amass))
+    if "amass" not in ctx.enabled:
+        ctx.record("amass", "skipped", "not enabled (use --profile full)")
+    else:
+        amass = ctx.tool("amass")
+        if amass:
+            jobs.append(amass_job(amass))
     if "crtsh" in ctx.enabled and not ctx.stopped:
         jobs.append(crtsh_job)
     elif "crtsh" not in ctx.enabled:

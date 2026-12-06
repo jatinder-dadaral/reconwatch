@@ -34,7 +34,7 @@ if name == "whois":
     print("Domain Name: X\n   Registrar: Fake Registrar Ltd\nUpdated Date:\nName Server: NS1.FAKE.NET\nabuse@fake.net")
 elif name == "subfinder":
     d = arg("-d")
-    extra = f"new.{d}\n" if os.environ.get("FAKE_EXTRA") else ""
+    extra = f"new.{d}\n" if os.environ.get("FAKE_EXTRA") or os.environ.get("FAKE_NEW_IP") else ""
     open(arg("-o"), "w").write(f"www.{d}\nADMIN.{d}\ndead.{d}\ndangling.{d}\nwild1.{d}\ncdn.not-the-target.org\n" + extra)
 elif name == "assetfinder":
     print(f"api.{a[-1]}\nwww.{a[-1]}")
@@ -56,6 +56,8 @@ elif name == "dnsx":
                 if h.startswith("dead."):
                     continue
                 rec = {"host": h, "a": ["10.9.9.9" if h.startswith("wild") else "10.0.0.5"]}
+                if h.startswith("new.") and os.environ.get("FAKE_NEW_IP"):
+                    rec["a"] = ["10.0.0.6"]
                 if h.startswith("dangling."):
                     rec = {"host": h, "cname": ["gone.herokuapp.com."]}
                 fh.write(json.dumps(rec) + "\n")
@@ -68,15 +70,17 @@ elif name == "nmap":
                 '<port protocol="tcp" portid="8080"><state state="open"/><service name="http-proxy"/></port>'
                 '<port protocol="tcp" portid="25"><state state="filtered"/></port></ports></host>')
     open(arg("-oX"), "w").write(xml + '<host><address addr="10.0.0.99" addrtype="ipv4"/><ports><port protocol="tcp" portid="1')
-elif name == "httprobe":
-    for h in sys.stdin.read().split():
-        print(f"https://{h}")
-    print("https://evil.not-the-target.org")
 elif name == "httpx-toolkit":
     with open(arg("-o"), "w") as fh:
-        for u in lines(arg("-l")):
-            rec = {"url": u, "status_code": 403 if "admin" in u else 200, "title": "<script>alert(1)</script>",
-                   "webserver": "nginx", "tech": ["Nginx", "PHP"], "host_ip": "10.0.0.5"}
+        for i, h in enumerate(lines(arg("-l")) + ["evil.not-the-target.org"]):
+            rec = {"input": h, "url": "https://" + h, "status_code": 403 if "admin" in h else 200,
+                   "title": "<script>alert(1)</script>", "webserver": "nginx", "tech": ["Nginx", "PHP"],
+                   "host_ip": "10.0.0.5"}
+            if "-screenshot" in a:
+                shots = arg("-store-response-dir") + "/screenshot"
+                os.makedirs(f"{shots}/h{i}", exist_ok=True)
+                open(f"{shots}/h{i}/shot.png", "wb").write(b"png")
+                rec["screenshot_path_rel"] = f"h{i}/shot.png"
             fh.write(json.dumps(rec) + "\n")
         fh.write('{"url": "https://trunc')
 elif name == "whatweb":
@@ -84,12 +88,11 @@ elif name == "whatweb":
     recs = [{"target": u, "http_status": 200, "plugins": {"Apache": {"version": ["2.4.1"]}, "Country": {"string": ["XX"]}}}
             for u in lines(arg("-i"))]
     open(out, "w").write(json.dumps(recs))
-elif name == "waybackurls":
-    d = sys.stdin.read().split()[0]
-    print(f"https://www.{d}/view.php?file=a.pdf\nhttps://www.{d}/logo.png\nhttps://x.not-the-target.org/a?id=1")
 elif name == "gau":
     d = sys.stdin.read().split()[0]
-    open(arg("--o"), "w").write(f"https://www.{d}/item?id=1\nhttps://www.{d}/item?id=2\nhttps://www.{d}/about\n")
+    open(arg("--o"), "w").write(f"https://www.{d}/item?id=1\nhttps://www.{d}/item?id=2\nhttps://www.{d}/about\n"
+                                f"https://www.{d}/view.php?file=a.pdf\nhttps://www.{d}/logo.png\n"
+                                f"https://www.{d}/job/Sales-Associate\nhttps://x.not-the-target.org/a?id=1\n")
 elif name == "katana":
     open(arg("-o"), "w").write("".join(u.rstrip("/") + "/admin/login\n" for u in lines(arg("-list"))[:1]))
 elif name == "ffuf":
@@ -101,16 +104,9 @@ elif name == "nuclei":
         "info": {"name": tid.replace("-", " "), "severity": sev, "tags": "exposure", "description": "<b>desc</b>"}}) + "\n"
     open(arg("-o"), "w").write(rec("low-thing", "low", urls[0]) + rec("git-config", "medium", urls[0] + "/.git/config") * 2
                                + rec("exposed-env", "critical", urls[0] + "/.env") + rec("x", "high", "https://evil.not-the-target.org/"))
-elif name == "aquatone":
-    out = arg("-out"); os.makedirs(out + "/screenshots")
-    pages = {}
-    for i, u in enumerate(sys.stdin.read().split()):
-        open(f"{out}/screenshots/{i}.png", "wb").write(b"png")
-        pages[str(i)] = {"url": u + "/", "hasScreenshot": True, "screenshotPath": f"screenshots/{i}.png"}
-    json.dump({"pages": pages}, open(out + "/aquatone_session.json", "w"))
 '''
-FAKE_NAMES = ["whois", "subfinder", "assetfinder", "amass", "dnsgen", "massdns", "dnsx", "nmap", "httprobe",
-              "httpx-toolkit", "whatweb", "waybackurls", "gau", "katana", "ffuf", "nuclei", "aquatone"]
+FAKE_NAMES = ["whois", "subfinder", "assetfinder", "amass", "dnsgen", "massdns", "dnsx", "nmap",
+              "httpx-toolkit", "whatweb", "gau", "katana", "ffuf", "nuclei"]
 
 
 class TargetTests(unittest.TestCase):
@@ -161,6 +157,13 @@ class ScopeTests(unittest.TestCase):
 
 
 class ParserTests(unittest.TestCase):
+    def test_auth_tag_needs_a_whole_word(self):
+        tags = lambda path: active.classify_url("https://a.example.com" + path)[1]
+        for path in ("/login", "/account/sign-in.php", "/oauth2/authorize", "/sso/start", "/password-reset", "/auth/"):
+            self.assertIn("auth", tags(path), path)
+        for path in ("/job/Sales-Associate", "/presets", "/author/bob", "/blog/unforgotten"):
+            self.assertNotIn("auth", tags(path), path)
+
     def test_classify_url(self):
         shape, tags = active.classify_url("https://A.example.com/view.php?file=x&ID=7")
         self.assertEqual(shape, "https://a.example.com/view.php?file=&id=")
@@ -274,13 +277,18 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("https://admin.example.com", urls)
         self.assertNotIn("https://evil.not-the-target.org", urls)
         self.assertEqual(urls["https://www.example.com"]["whatweb"], ["Apache[2.4.1]"])
-        self.assertTrue(urls["https://www.example.com"]["screenshot"].startswith("aquatone/screenshots/"))
+        self.assertTrue(urls["https://www.example.com"]["screenshot"].startswith("httpx_store/screenshot/"))
+        self.assertTrue((run_dir / urls["https://www.example.com"]["screenshot"]).is_file())
         # URLs: static and out-of-scope dropped, ?id=1 and ?id=2 collapse into one endpoint
         shapes = {u["shape"]: u for u in s["urls"]}
         self.assertEqual(shapes["https://www.example.com/item?id="]["tags"], ["idor", "sqli"])
-        self.assertEqual(shapes["https://www.example.com/view.php?file="]["sources"], ["waybackurls"])
+        self.assertEqual(shapes["https://www.example.com/view.php?file="]["sources"], ["gau"])
+        # endpoints are listed best lead first, and "Associate" is not an auth page
+        self.assertEqual(s["urls"][0]["tags"], ["lfi"])
+        self.assertEqual(s["urls"][-1]["tags"], ["admin", "auth"])
+        self.assertFalse(any("Associate" in k for k in shapes))
         self.assertFalse(any("not-the-target" in k or "logo.png" in k for k in shapes))
-        self.assertEqual(s["counts"]["urls"], 5)
+        self.assertEqual(s["counts"]["urls"], 6)
         self.assertTrue(all(p["url"].endswith("/.env") for p in s["paths"]) and s["paths"])
         why = {a["item"]: a["why"] for a in s["attention"]}
         self.assertIn("subdomain takeover", why["dangling.example.com"])
@@ -314,7 +322,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         run_dir, s = self._latest()
         log = (run_dir / "pipeline.log").read_text()
-        for tool in ("nmap", "httprobe", "httpx-toolkit", "whatweb", "katana", "ffuf", "nuclei", "aquatone", "massdns"):
+        for tool in ("nmap", "httpx-toolkit", "whatweb", "katana", "ffuf", "nuclei", "massdns", "amass"):
             self.assertNotIn(f"/{tool} ", log)
         self.assertEqual((s["counts"]["live"], s["counts"]["open_ports"]), (0, 0))
         self.assertGreater(s["counts"]["interesting_urls"], 0)
@@ -326,7 +334,7 @@ class EndToEndTests(unittest.TestCase):
             self.assertNotIn("admin.example.com", (run_dir / f).read_text(), f)
 
     def test_ip_target_with_port(self):
-        code, output = self._run("10.0.0.5:8443", "-y", "--skip", "aquatone")
+        code, output = self._run("10.0.0.5:8443", "-y", "--skip", "screenshots")
         self.assertEqual(code, 0, output)
         run_dir, s = self._latest("10.0.0.5")
         self.assertEqual(s["hosts"], [])
@@ -334,6 +342,41 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual({h["url"] for h in s["live"]},
                          {"https://10.0.0.5", "https://10.0.0.5:8443", "https://10.0.0.5:8080"})
         self.assertIn("skipped: no domain targets", output)
+        self.assertNotIn("-screenshot", (run_dir / "pipeline.log").read_text())
+
+    def _logged(self, pattern):
+        import re
+        return re.findall(pattern, (self._latest()[0] / "pipeline.log").read_text())
+
+    def test_default_profile_leaves_amass_to_full(self):
+        self.assertEqual(self._run("example.com", "-y")[0], 0)
+        run_dir, s = self._latest()
+        self.assertNotIn("/amass ", (run_dir / "pipeline.log").read_text())
+        self.assertNotIn("dev.example.com", {h["name"] for h in s["hosts"]})
+        # screenshots come from the one httpx pass, not from a second tool
+        log = (run_dir / "pipeline.log").read_text()
+        self.assertEqual(log.count("/httpx-toolkit "), 1)
+        self.assertIn(" -screenshot ", log)
+        self.assertEqual(s["counts"]["screenshots"], s["counts"]["live"])
+
+    def test_capped_stages_take_new_assets_first_then_rotate(self):
+        args = ("example.com", "-y", "-p", "full", "--ffuf-hosts", "3", "--max-ips", "1")
+        fuzz = r"-u (\S+)/FUZZ"
+        self.assertEqual(self._run(*args)[0], 0)
+        first = self._logged(fuzz)
+        self.assertEqual(len(first), 3)
+        # second run: the cap moves on to services the first run did not reach
+        self._run(*args)
+        second = self._logged(fuzz)
+        self.assertFalse(set(first) & set(second))
+        # a new host jumps the queue, in ffuf and in nmap
+        with mock.patch.dict(os.environ, {"FAKE_NEW_IP": "1"}):
+            code, output = self._run(*args)
+        third = self._logged(fuzz)
+        self.assertEqual(set(third[:2]), {"https://new.example.com", "https://new.example.com:8080"})
+        self.assertFalse(set(third) & set(first + second))
+        self.assertEqual((self._latest()[0] / "nmap_targets.txt").read_text().split(), ["10.0.0.6"])
+        self.assertIn("fuzzed for the first time", output)
 
     def test_refuses_active_run_without_authorisation(self):
         code, output = self._run("example.com")

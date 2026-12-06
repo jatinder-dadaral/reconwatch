@@ -1,7 +1,8 @@
 """SQLite state: every asset ever seen for a workspace, and when.
 
 One generic table keeps the schema small. `kind` is one of:
-host, port, http, tech, url, path, whois. An asset whose `first_run` equals
+host, port, http, tech, url, path, finding, whois, plus nmap_scanned and
+ffuf_fuzzed, which remember what the capped stages have already covered. An asset whose `first_run` equals
 the current run is new; that is the whole diffing mechanism.
 """
 
@@ -83,6 +84,14 @@ class DB:
         rows = self.conn.execute("SELECT key, data, previous FROM assets WHERE kind = ? AND changed_run = ? "
                                  "AND first_run < ? ORDER BY key", (kind, run_id, run_id)).fetchall()
         return [(k, json.loads(d), json.loads(p)) for k, d, p in rows]
+
+    def last_runs(self, kind: str) -> dict[str, int]:
+        """key -> the last run that recorded it. Used to order capped stages so
+        that what was never covered goes first and the rest rotates."""
+        return dict(self.conn.execute("SELECT key, last_run FROM assets WHERE kind = ?", (kind,)).fetchall())
+
+    def first_runs(self, kind: str) -> dict[str, int]:
+        return dict(self.conn.execute("SELECT key, first_run FROM assets WHERE kind = ?", (kind,)).fetchall())
 
     def count(self, kind: str) -> int:
         return self.conn.execute("SELECT COUNT(*) FROM assets WHERE kind = ?", (kind,)).fetchone()[0]

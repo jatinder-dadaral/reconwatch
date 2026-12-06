@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import __version__
-from .active import PATH_TAGS
+from .active import PATH_TAGS, TAG_ORDER
 from .context import Ctx
 from .targets import hostname_of
 
@@ -79,7 +79,10 @@ def build_diff(ctx: Ctx) -> dict:
 
 
 def build_summary(ctx: Ctx, meta: dict) -> dict:
-    urls = sorted(ctx.urls.items(), key=lambda kv: (kv[1]["tags"], kv[0]))
+    # Best lead first: by the most valuable tag, then endpoints with more tags.
+    tag_rank = {t: i for i, t in enumerate(TAG_ORDER)}
+    urls = sorted(ctx.urls.items(), key=lambda kv: (min(tag_rank.get(t, 99) for t in kv[1]["tags"]),
+                                                    -len(kv[1]["tags"]), kv[0]))
     resolved = sum(1 for h in ctx.hosts.values() if h["ips"])
     rank = {s: i for i, s in enumerate(SEVERITY_ORDER)}
     findings = sorted(ctx.findings.values(), key=lambda f: (rank.get(f["severity"], 9), f["template"], f["matched_at"]))

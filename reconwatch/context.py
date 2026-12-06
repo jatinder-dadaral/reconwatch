@@ -10,17 +10,21 @@ from . import runner
 from .db import DB
 from .scope import Scope
 
-# Tools grouped by how much they touch the target.
-PASSIVE = ["whois", "subfinder", "assetfinder", "amass", "crtsh", "dnsx", "waybackurls", "gau"]
-ACTIVE = ["nmap", "httprobe", "httpx", "whatweb", "katana", "aquatone"]
-HEAVY = ["dnsgen", "ffuf", "nuclei"]   # dnsgen also needs massdns
+# Stages grouped by how much they touch the target.
+PASSIVE = ["whois", "subfinder", "assetfinder", "crtsh", "dnsx", "gau"]
+ACTIVE = ["nmap", "httpx", "screenshots", "whatweb", "katana"]
+# amass sends nothing to the target but is slow for the few names it adds, so
+# it only runs in the full profile. dnsgen also needs massdns.
+HEAVY = ["amass", "dnsgen", "ffuf", "nuclei"]
 ALL_STAGES = PASSIVE + ACTIVE + HEAVY
+NO_TARGET_TRAFFIC = set(PASSIVE) | {"amass"}   # running only these needs no authorisation prompt
 PROFILES = {
     "passive": PASSIVE,
     "default": PASSIVE + ACTIVE,
     "full": PASSIVE + ACTIVE + HEAVY,
 }
-EXTERNAL_TOOLS = [t for t in ALL_STAGES if t != "crtsh"] + ["massdns"]
+# "screenshots" is taken by httpx during the probe, "crtsh" is built in.
+EXTERNAL_TOOLS = [t for t in ALL_STAGES if t not in ("crtsh", "screenshots")] + ["massdns"]
 
 
 @dataclass
