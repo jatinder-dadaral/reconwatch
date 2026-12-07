@@ -827,6 +827,20 @@ class EndToEndTests(unittest.TestCase):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 self._run("-c", str(config))
 
+    def test_wildcard_only_scope_accepts_the_domain_as_a_seed(self):
+        scope = Path(self.tmp.name) / "scope.txt"
+        scope.write_text("*.example.com\n")
+        code, output = self._run("example.com", "-y", "--scope", str(scope))
+        self.assertEqual(code, 0, output)
+        self.assertIn("never probed", output)
+        run_dir, s = self._latest()
+        self.assertNotIn("example.com", [h["name"] for h in s["hosts"]])
+        self.assertIn("www.example.com", [h["name"] for h in s["hosts"]])
+        probed = (run_dir / "probe_candidates.txt").read_text().split()
+        self.assertTrue(probed and "example.com" not in probed)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self._run("other.org", "-y", "--scope", str(scope))
+
     def test_refuses_active_run_without_authorisation(self):
         code, output = self._run("example.com")
         self.assertEqual(code, 1)

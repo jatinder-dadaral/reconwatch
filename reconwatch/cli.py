@@ -383,7 +383,11 @@ def main(argv: list[str] | None = None) -> int:
                  else Scope.for_targets(targets, args.exclude))
     except (OSError, ValueError) as exc:
         parser.error(f"cannot load scope: {exc}")
-    out_of_scope = [t.value for t in targets if not scope.allows(t.value)]
+    # A domain the scope only covers below (*.example.com) is still a valid
+    # starting point: it is used to find subdomains and is never probed itself.
+    seed_only = [t.value for t in targets if t.kind == "domain" and not scope.allows(t.value)
+                 and scope.covers_part_of(t.value) and not scope.excludes.match(t.value)]
+    out_of_scope = [t.value for t in targets if not scope.allows(t.value) and t.value not in seed_only]
     if out_of_scope:
         parser.error(f"target(s) outside the scope: {', '.join(out_of_scope[:5])}")
 
@@ -396,6 +400,9 @@ def main(argv: list[str] | None = None) -> int:
     label = re.sub(r"[^A-Za-z0-9._-]", "_", label)
 
     say(f"reconwatch {__version__}")
+    if seed_only:
+        say(f"note: {', '.join(seed_only)} is not in the scope itself, only names under it: "
+            "used to find subdomains, never probed.")
     if enabled - NO_TARGET_TRAFFIC and not args.authorized and not _confirm([t.value for t in targets]):
         say("Aborted: authorisation not confirmed.")
         return 1

@@ -93,5 +93,12 @@ class Scope:
             return False
         return self.includes.match(host)
 
+    def covers_part_of(self, domain: str) -> bool:
+        """True if some include rule is this domain or lies under it. Such a
+        domain is a fair starting point for finding subdomains even when the
+        domain itself is not in scope (a programme listing only *.example.com)."""
+        domain = domain.lower().rstrip(".")
+        return any(name.removeprefix("*.") == domain or name.endswith("." + domain) for name in self.includes.names)
+
     def describe(self) -> str:
         return ", ".join(self.includes.describe() + ["!" + e for e in self.excludes.describe()])
