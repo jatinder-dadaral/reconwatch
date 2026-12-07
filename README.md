@@ -5,7 +5,7 @@ Automated recon and attack-surface monitoring for bug bounty and VAPT work.
 Give it a domain, an IP address, a CIDR, or a file with a mix of them. It runs
 the standard recon tools in the right order, keeps every asset it has ever seen
 in a small SQLite database, and on each later run tells you **what changed**:
-new subdomains, ports, web services and endpoints; names that started or
+new subdomains, ports, web services, endpoints and parameters; names that started or
 stopped resolving or whose CNAME moved; services whose status, title or
 technology changed; JavaScript files with new content; and what went away.
 New and changed assets are the least tested ones, so that is where the bugs are.
@@ -15,13 +15,14 @@ New and changed assets are the least tested ones, so that is where the bugs are.
         │
         ▼
  whois ─► subfinder ┐
-          assetfinder├─► scope ─► dnsgen + massdns ─► dnsx ─► nmap ─► httpx ─────────► whatweb
-          crt.sh     │   filter    (permutations)    resolve   ports   probe, detail,    tech
-          amass     ─┘                                                 screenshots        │
-                                                                                          ▼
-   report.html / report.md ◄─ diff ◄─ nuclei ◄─ ffuf ◄─ JavaScript ◄─ gau, katana
-   summary.json, webhook     SQLite   checks    paths    endpoints,    URLs + parameter
-                                      takeovers          secrets       tagging
+          assetfinder├─► scope ─► alterx + puredns ─► dnsx ─► tlsx ─► naabu ─► nmap ─► httpx ──────┐
+          crt.sh     │   filter    (permutations)    resolve  names   open     services  probe,     │
+          amass     ─┘                                        on certs ports             screenshots│
+                                                                                                    ▼
+   report.html ◄─ diff ◄─ nuclei ◄─ arjun ◄─ ffuf ◄─ liveness ◄─ JavaScript ◄─ gau, katana ◄─ whatweb
+   report.md      SQLite  checks    hidden   paths   of each     endpoints,    URLs + tagging   tech
+   summary.json           takeovers params           endpoint    secrets
+   webhook
 ```
 
 Pure Python standard library. No `pip install` needed.
@@ -72,6 +73,9 @@ python3 -m reconwatch -l targets.txt -n acme
 # A bug bounty programme: its scope rules, its required header, gentle rate
 python3 -m reconwatch example.com --scope scope.txt -H 'X-Bug-Bounty: yourname' --rate-limit 10
 
+# Draft that scope file from a public HackerOne or Bugcrowd programme
+python3 -m reconwatch --import-scope hackerone:HANDLE
+
 # Pick stages yourself
 python3 -m reconwatch example.com --skip whatweb,screenshots
 python3 -m reconwatch example.com --only subfinder,dnsx,httpx
@@ -92,24 +96,28 @@ from whatever was collected.
 | Profile | Stages | Traffic to the target |
 | --- | --- | --- |
 | `passive` | whois, subfinder, assetfinder, crt.sh, dnsx, gau | none (DNS lookups only) |
-| `default` | passive + nmap, httpx, screenshots, whatweb, katana, js | yes |
-| `full` | default + amass, dnsgen/massdns, ffuf, nuclei | yes, noisy |
+| `default` | passive + tlsx, naabu, nmap, httpx, screenshots, whatweb, katana, js, urlcheck | yes |
+| `full` | default + amass, alterx/puredns, ffuf, arjun, nuclei | yes, noisy |
 
 ### What each tool does here
 
 | Stage | Tool | Job |
 | --- | --- | --- |
 | Ownership | whois | Registrar, organisation, name servers; for IPs the network range and owner |
+| Networks | Team Cymru, RADB (built in) | Which autonomous systems the target's addresses sit in and, for a small one, what else it announces. Leads to ask the programme about: nothing in them is scanned or added to the scope |
 | Subdomains | subfinder, assetfinder, crt.sh, amass | Passive sources, run in parallel and merged; the report shows which source found each name. amass is slow for what it adds, so it runs in `full` only |
-| Permutations | dnsgen + massdns | Generate likely names from known ones (`api` → `api-dev`, `staging-api`) and resolve them in bulk; wildcard answers are filtered out |
+| Permutations | alterx + puredns | Generate likely names from known ones (`api` → `api-dev`, `staging-api`) and resolve them in bulk. puredns (which drives massdns) detects wildcard zones at any depth and drops their answers |
 | Resolution | dnsx | A and CNAME records, CDN detection; a CNAME that does not resolve is flagged as a takeover candidate. Names that only match wildcard DNS are flagged and not probed unless two sources agree on them |
-| Ports | nmap | Top ports with service detection on non-CDN IPs, up to `--max-ips` per run |
+| Certificates | tlsx | Reads the certificate each resolving host serves and adds the in-scope names on it. They are resolved before the port scan, so a host known only from a certificate is covered in the same run |
+| Ports | naabu, then nmap | naabu checks nmap's top ports on non-CDN IPs (up to `--max-ips` per run); nmap then runs service detection only on the ports found open. Without naabu, nmap does both, slower |
 | Web probing | httpx | Finds what answers and records status, title, server and technologies. Web ports nmap found (8080, 8443, ...) are probed too |
 | Screenshots | httpx + Chromium | The same httpx pass renders each live page, so screenshots obey `-H` and `--rate-limit`; a thumbnail goes in the HTML report |
 | Fingerprinting | whatweb | Technology and version detail (stealth level 1, one request per host) |
 | URLs | gau, katana | Archived URLs (Wayback Machine, Common Crawl, OTX, urlscan) plus a live crawl with JavaScript parsing |
 | JavaScript | httpx | Fetches the script files the crawl saw (up to `--js-max` per run), keeps a hash of each, and extracts endpoints and likely secrets. Secrets are shown shortened, never in full |
+| Endpoint liveness | httpx | Asks each tagged endpoint whether it still exists (up to `--url-probe-max` per run) and shows the status in the report; gone ones sink to the bottom. Only the endpoint's shape is requested (parameter names, empty values), never an archived URL with its old values, and only on hosts that are live in this run |
 | Content discovery | ffuf | Common paths on up to `--ffuf-hosts` services per run, with auto-calibration |
+| Parameters | arjun | Looks for parameters the best live endpoints accept although no collected URL uses them (up to `--arjun-urls` endpoints per run, rotating) |
 | Vulnerability checks | nuclei | Known exposures and misconfigurations on live services; `dos`, `intrusive` and `fuzz` templates excluded, out-of-band checks off. Templates are updated before each scan (`--no-template-update` to skip) |
 | Takeovers | nuclei | The takeover templates run against every name that has a CNAME, including ones that no longer resolve and so have no live URL |
 
@@ -123,7 +131,8 @@ are leads for manual testing in Burp, not findings.
 
 | Change | How it is detected |
 | --- | --- |
-| New subdomain, port, web service, tagged URL, ffuf path, nuclei finding | First seen in this run |
+| New subdomain, port, web service, tagged URL, hidden parameter, ffuf path, nuclei finding | First seen in this run |
+| New network | The target's addresses appear in an autonomous system they were not in before |
 | New endpoint in JavaScript, new possible secret | First seen in any fetched script |
 | New item worth a manual look | A takeover candidate, risky port or exposed file that was not flagged before |
 | DNS change | A known name starts or stops resolving, or its CNAME points somewhere else |
@@ -138,8 +147,9 @@ list goes to the webhook.
 
 ### New assets first
 
-nmap, ffuf and the JavaScript fetch are capped per run (`--max-ips`,
-`--ffuf-hosts`, `--js-max`). When there is
+The port scan, ffuf, arjun, the JavaScript fetch and the liveness check are
+capped per run (`--max-ips`, `--ffuf-hosts`, `--arjun-urls`, `--js-max`,
+`--url-probe-max`). When there is
 more than the cap, what has never been scanned or fuzzed goes first, newest
 asset first, and the rest follows oldest first. A new host is therefore always
 covered in the run that finds it, and repeated runs rotate through everything
@@ -153,6 +163,19 @@ you give. Use `-x` for quick exclusions or `--scope FILE` for a programme's
 rules (see `scope.example.txt`). Out-of-scope names found by the passive
 sources are dropped before any active tool runs, and exclusions always win.
 
+`--import-scope hackerone:HANDLE` (or `bugcrowd:HANDLE`, the last part of the
+programme's URL) writes `scope-HANDLE.txt` from the public
+[bounty-targets-data](https://github.com/arkadiyt/bounty-targets-data) list. No
+account is needed, and the whole list is downloaded and searched locally, so
+the programme you look up is not sent anywhere. Treat the file as a draft and
+read it against the programme page: wildcards, hosts, addresses and networks
+become rules, out-of-scope entries become exclusions, and everything else
+(apps, free text, a single path on a host) is kept as a comment rather than
+guessed at. If the file already exists it is left alone, the differences are
+printed, and the fresh copy is written next to it as `.new`: a quick way to
+see that a programme added scope. Private programmes are not in the public
+list.
+
 ### Main options
 
 | Option | Default | Purpose |
@@ -162,11 +185,14 @@ sources are dropped before any active tool runs, and exclusions always win.
 | `-p PROFILE` | `default` | `passive`, `default` or `full` |
 | `--skip`, `--only` | | Choose stages by name |
 | `--scope FILE`, `-x PATTERN` | | Scope rules and exclusions |
+| `--import-scope PLATFORM:HANDLE` | | Write a draft scope file from a public programme and exit |
 | `-y` | | Confirm authorisation without the prompt (needed in cron) |
-| `-H 'Name: value'` | | Header sent by httpx (screenshots included), whatweb, katana, ffuf and nuclei |
-| `--rate-limit N` | 50 | Requests per second for httpx, katana, ffuf and nuclei |
-| `--top-ports N`, `--max-ips N` | 1000, 50 | nmap breadth |
-| `--resolvers FILE` | system resolver | DNS resolvers for dnsx and massdns |
+| `-H 'Name: value'` | | Header sent by httpx (screenshots, JavaScript and liveness included), whatweb, katana, ffuf, arjun and nuclei |
+| `--rate-limit N` | 50 | Requests per second for httpx, katana, ffuf, arjun and nuclei |
+| `--top-ports N`, `--max-ips N` | 1000, 100 | Port scan breadth |
+| `--port-rate N`, `--exclude-ports LIST` | 1000, none | naabu packets per second; ports never to scan |
+| `--resolvers FILE` | system resolver | IPv4 DNS resolvers for dnsx and puredns |
+| `--url-probe-max N`, `--arjun-urls N` | 500, 10 | Endpoints checked for liveness, and tested for hidden parameters, per run |
 | `--wordlist FILE`, `--ffuf-hosts N` | common.txt, 10 | ffuf input and breadth |
 | `--nuclei-severity LIST`, `--nuclei-templates PATH` | low to critical, all | nuclei selection |
 | `--no-template-update` | | Scan with the installed nuclei templates as they are |
@@ -204,8 +230,9 @@ python3 -m reconwatch 127.0.0.1:8765 -y -p full       # terminal 2
 | `reconwatch/targets.py` | Parsing domains, IPs, CIDRs, URLs |
 | `reconwatch/scope.py` | Include and exclude rules for names and networks |
 | `reconwatch/runner.py` | Finding tools, running them without a shell, timeouts, Ctrl-C |
-| `reconwatch/discovery.py` | whois, subdomain sources, permutations, DNS |
-| `reconwatch/active.py` | nmap, probing and screenshots, whatweb, URL collection and tagging, ffuf, nuclei |
+| `reconwatch/scopeimport.py` | Draft scope file from a public HackerOne or Bugcrowd programme |
+| `reconwatch/discovery.py` | whois, subdomain sources, permutations, DNS, certificate names, networks |
+| `reconwatch/active.py` | Port scan, probing and screenshots, whatweb, URL collection and tagging, liveness, ffuf, arjun, nuclei |
 | `reconwatch/jsmon.py` | Fetching JavaScript, endpoint and secret extraction |
 | `reconwatch/db.py` | SQLite state used for the run-to-run diff |
 | `reconwatch/report.py` | Diff, "worth a manual look" heuristics, Markdown and HTML |
@@ -242,10 +269,21 @@ The suite uses fake versions of every tool, so it needs no network.
 ## Known limits
 
 - Screenshots need a ProjectDiscovery httpx with `-screenshot` (v1.3 or newer)
-  and a local Chromium. nmap and whatweb do not follow `--rate-limit`.
+  and a local Chromium. nmap and whatweb do not follow `--rate-limit`; naabu has
+  its own `--port-rate`. tlsx and naabu send no HTTP, so `-H` does not apply to them.
 - CDN-fronted hosts are not port scanned, and IPv6 addresses are not scanned.
-- Wildcard detection tests the root domain only; a wildcard on a deeper label
-  (`*.dev.example.com`) is not recognised.
+- Permutations are checked for wildcards at every depth by puredns. For names
+  from the passive sources the check is on the root domain only, so one under a
+  deeper wildcard (`*.dev.example.com`) is treated as a normal host.
+- Without root, naabu uses a full TCP connect per port instead of a SYN scan:
+  the results are the same, the scan is a little slower and more visible.
+- The liveness status is that of the endpoint with empty parameter values, so a
+  400 or a redirect to a login page still means "it exists". A host that
+  answers 200 to any path is marked, since its 200s prove nothing.
+- arjun compares responses to spot a parameter that changes them; it misses
+  parameters that only matter with a valid value, and it only tries GET.
+- The networks table comes from public routing data. An address inside a
+  listed prefix may belong to another customer of the same provider.
 - nuclei matches are template hits, not confirmed bugs. Verify by hand before
   reporting anything.
 - JavaScript analysis is pattern matching on well-known token formats and
@@ -254,7 +292,7 @@ The suite uses fake versions of every tool, so it needs no network.
   endpoints, not as a "changed file".
 - Disappeared subdomains are reported when they stop resolving, not when a
   passive source stops listing them. ffuf paths that go away are not reported.
-- ffuf and nmap are capped (`--ffuf-hosts`, `--max-ips`) to keep runs polite;
+- ffuf, arjun and the port scan are capped (`--ffuf-hosts`, `--arjun-urls`, `--max-ips`) to keep runs polite;
   with more assets than the cap, full coverage takes several runs.
 
 ## Legal

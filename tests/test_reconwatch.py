@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from reconwatch import active, cli, discovery, jsmon, report, runner  # noqa: E402
+from reconwatch import active, cli, discovery, jsmon, report, runner, scopeimport  # noqa: E402
 from reconwatch.db import DB  # noqa: E402
 from reconwatch.scope import Scope  # noqa: E402
 from reconwatch.targets import Target, load_targets, parse_target  # noqa: E402
@@ -40,12 +40,27 @@ elif name == "assetfinder":
     print(f"api.{a[-1]}\nwww.{a[-1]}")
 elif name == "amass":
     print("Session Scope" if a[0] == "enum" else f"dev.{arg('-d')}")
-elif name == "dnsgen":
-    print("staging-api.example.com\nwildcard-hit.example.com\nwww.example.com\nperm.not-the-target.org")
-elif name == "massdns":
-    with open(arg("-w"), "w") as fh:
-        for c in lines(a[-1]):
-            fh.write(f"{c}. A {'10.9.9.9' if c.startswith('wildcard') else '10.0.0.7'}\n")
+elif name == "alterx":
+    open(arg("-o"), "w").write("staging-api.example.com\nwildcard-hit.example.com\nwww.example.com\nperm.not-the-target.org\n")
+elif name == "puredns":
+    # puredns filters wildcard answers itself; it may also print names nobody asked about
+    open(arg("--write"), "w").write("".join(c + "\n" for c in lines(a[1]) if not c.startswith("wildcard")) + "stray.example.com\n")
+elif name == "tlsx":
+    with open(arg("-o"), "w") as fh:
+        for h in lines(arg("-l")):
+            fh.write(json.dumps({"host": h, "port": "443", "subject_cn": "www.example.com",
+                                 "subject_an": ["*.example.com", "cert-only.example.com", "san.not-the-target.org"]}) + "\n")
+elif name == "naabu":
+    with open(arg("-o"), "w") as fh:
+        for ip in lines(arg("-list")):
+            for port in (22,) if os.environ.get("FAKE_CHANGE") else (22, 8080):
+                fh.write(json.dumps({"ip": ip, "port": port, "protocol": "tcp"}) + "\n")
+elif name == "nmap" and "-oG" in a:
+    print("# Ports scanned: TCP(3;22,80,8080) UDP(0;) SCTP(0;) PROTOCOLS(0;)")
+elif name == "arjun":
+    urls = lines(arg("-i"))
+    json.dump({urls[0]: {"headers": {}, "method": "GET", "params": ["debug", "redirect_url"]},
+               "https://x.not-the-target.org/": {"method": "GET", "params": ["a"]}}, open(arg("-oJ"), "w"))
 elif name == "dnsx":
     with open(arg("-o"), "w") as fh:
         if "-ptr" in a:
@@ -83,6 +98,12 @@ elif name == "httpx-toolkit" and "-hash" in a:
             open(f"{store}/{i}.txt", "w").write(f"GET / HTTP/1.1\r\nHost: x\r\n\r\nHTTP/1.1 200 OK\r\nServer: x\r\n\r\n{body}\n\n\n{u}\n")
             fh.write(json.dumps({"url": u, "status_code": 200, "stored_response_path": f"{store}/{i}.txt",
                                  "hash": {"body_sha256": hashlib.sha256(body.encode()).hexdigest()}}) + "\n")
+elif name == "httpx-toolkit" and "urlcheck" in arg("-l"):
+    with open(arg("-o"), "w") as fh:
+        for u in lines(arg("-l")):
+            gone = "/item" in u or len(u.rsplit("/", 1)[1]) == 16      # one endpoint is dead, and so is the made-up path
+            if "/admin/login" not in u:                   # one endpoint gives no answer at all
+                fh.write(json.dumps({"input": u, "url": u, "status_code": 404 if gone else 200}) + "\n")
 elif name == "httpx-toolkit":
     with open(arg("-o"), "w") as fh:
         for i, h in enumerate(lines(arg("-l")) + ["evil.not-the-target.org"]):
@@ -127,8 +148,17 @@ elif name == "nuclei":
     open(arg("-o"), "w").write(rec("low-thing", "low", urls[0]) + rec("git-config", "medium", urls[0] + "/.git/config") * 2
                                + rec("exposed-env", "critical", urls[0] + "/.env") + rec("x", "high", "https://evil.not-the-target.org/"))
 '''
-FAKE_NAMES = ["whois", "subfinder", "assetfinder", "amass", "dnsgen", "massdns", "dnsx", "nmap",
-              "httpx-toolkit", "whatweb", "gau", "katana", "ffuf", "nuclei"]
+FAKE_NAMES = ["whois", "subfinder", "assetfinder", "amass", "alterx", "puredns", "massdns", "dnsx", "tlsx", "naabu",
+              "nmap", "httpx-toolkit", "whatweb", "gau", "katana", "ffuf", "arjun", "nuclei"]
+
+
+def fake_whois(server, text, timeout=20):
+    """Team Cymru's bulk answer and RADB's route list, without the network."""
+    if "cymru" in server:
+        return "Bulk mode; whois.cymru.com\n" + "".join(
+            f"64500   | {ip} | 10.0.0.0/24 | XX | reg | 2020-01-01 | EXAMPLE-NET, XX\n"
+            for ip in text.split() if ip[0].isdigit())
+    return "route:      10.0.0.0/24\norigin: AS64500\n\nroute:      10.0.1.0/24\nroute:      10.0.0.0/24\n"
 
 
 class TargetTests(unittest.TestCase):
@@ -212,11 +242,57 @@ class ParserTests(unittest.TestCase):
         info = discovery.parse_whois("Registrar:\nUpdated Date: 2020\nOrgName:   Example Org\nName Server: NS1.X.NET\n")
         self.assertEqual(info, {"org": "Example Org", "nameservers": ["ns1.x.net"]})
 
-    def test_massdns_output(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            f = Path(tmp) / "m.txt"
-            f.write_text("a.example.com. A 10.0.0.1\nb.example.com. CNAME x.cdn.net.\ngarbage\n")
-            self.assertEqual(discovery.parse_massdns(f), {"a.example.com": {"10.0.0.1"}, "b.example.com": {"cname"}})
+    def test_scope_import(self):
+        for text, want in (("https://App.Example.com/", ("app.example.com", False)), ("*.example.com", ("*.example.com", False)),
+                           ("203.0.113.0/24", ("203.0.113.0/24", False)), ("203.0.113.7", ("203.0.113.7", False)),
+                           ("example.com:8443", ("example.com", False)), ("example.com/blog", ("example.com", True)),
+                           ("api-*.example.com", (None, False)), ("*.example.*", (None, False)),
+                           ("com.example.app", (None, False)) if False else ("Example mobile app", (None, False))):
+            self.assertEqual(scopeimport.rule_for(text), want, text)
+        h1 = {"handle": "Example", "name": "Example", "url": "https://hackerone.com/example", "targets": {
+            "in_scope": [{"asset_identifier": "*.example.com", "asset_type": "WILDCARD"},
+                         {"asset_identifier": "a.example.org, b.example.org", "asset_type": "URL", "eligible_for_bounty": False},
+                         {"asset_identifier": "www.example.net/shop", "asset_type": "URL"},
+                         {"asset_identifier": "com.example.app", "asset_type": "GOOGLE_PLAY_APP_ID"}],
+            "out_of_scope": [{"asset_identifier": "blog.example.com/press", "asset_type": "URL"}]}}
+        # a host named in a sentence is never taken as in scope, but it is excluded when the sentence says so
+        prose = {"handle": "p", "targets": {
+            "in_scope": [{"asset_identifier": "*.example.com", "asset_type": "WILDCARD"},
+                         {"asset_identifier": "Everything except legacy.example.org", "asset_type": "OTHER"}],
+            "out_of_scope": [{"asset_identifier": "Acquisitions such as old.example.com", "asset_type": "OTHER"}]}}
+        prose_lines = scopeimport.build("hackerone", prose)[0]
+        self.assertEqual([l.split("#")[0].strip() for l in prose_lines if l and not l.startswith("#")],
+                         ["*.example.com", "!old.example.com"])
+        self.assertIn("#   [other] Everything except legacy.example.org", prose_lines)
+        lines, stats = scopeimport.build("hackerone", h1)
+        rules = [l.split("#")[0].strip() for l in lines if l and not l.startswith("#")]
+        # a path-only entry is never widened to its whole host, but it does exclude the whole host
+        self.assertEqual(rules, ["*.example.com", "a.example.org", "b.example.org", "!blog.example.com"])
+        self.assertEqual((stats["rules"], stats["excluded"], stats["unsupported"], stats["roots"]), (3, 1, 2, ["example.com"]))
+        self.assertTrue(any("com.example.app" in l and l.startswith("#") for l in lines))
+        bc = {"name": "Ex", "url": "https://bugcrowd.com/engagements/ex-mbb", "targets": {"in_scope": [
+            {"type": "website", "target": "Main site", "uri": "https://www.example.com"},
+            {"type": "android", "target": "App", "uri": ""}], "out_of_scope": []}}
+        self.assertEqual(scopeimport.handle_of("bugcrowd", bc), "ex-mbb")
+        self.assertIn("www.example.com", scopeimport.build("bugcrowd", bc)[0])
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(scopeimport, "fetch_programs", lambda p: [h1]):
+            said = []
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                self.assertEqual(scopeimport.run("hackerone:example", said.append), 0)
+                self.assertTrue(Scope.from_file("scope-example.txt").allows("x.example.com"))
+                self.assertFalse(Scope.from_file("scope-example.txt").allows("blog.example.com"))
+                # a second import never overwrites a file the user may have corrected
+                Path("scope-example.txt").write_text("*.example.com\n")
+                self.assertEqual(scopeimport.run("hackerone:example", said.append), 0)
+                self.assertEqual(Path("scope-example.txt").read_text(), "*.example.com\n")
+                self.assertTrue(Path("scope-example.txt.new").is_file())
+                self.assertIn("  + a.example.org", said)
+                self.assertEqual(scopeimport.run("hackerone:nosuch", said.append), 1)
+                self.assertEqual(scopeimport.run("gitlab:x", said.append), 2)
+            finally:
+                os.chdir(cwd)
 
 
 class DBTests(unittest.TestCase):
@@ -263,6 +339,8 @@ class EndToEndTests(unittest.TestCase):
             mock.patch.object(active, "DEFAULT_WORDLISTS", [str(self.wordlist)]),
             mock.patch.object(discovery, "fetch_crtsh", lambda d, timeout=60: {f"*.{d}", f"crt.{d}", "junk@mail"}),
             mock.patch.object(discovery, "_wildcard_ips", lambda d: {"10.9.9.9"}),
+            mock.patch.object(discovery, "_whois_query", fake_whois),
+            mock.patch.object(discovery, "_public", lambda ip: True),      # the fakes use private addresses
             mock.patch.object(discovery, "_resolve_with_socket", lambda names: {n: [] for n in names}),
             mock.patch.object(runner, "find_chrome", lambda: "/bin/true"),
             mock.patch.object(cli.sys, "stdin", io.StringIO("")),
@@ -288,12 +366,19 @@ class EndToEndTests(unittest.TestCase):
         # every source contributed, out-of-scope and wildcard-only names were dropped
         self.assertEqual(set(names), {"example.com", "www.example.com", "admin.example.com", "dead.example.com",
                                       "dangling.example.com", "api.example.com", "dev.example.com",
-                                      "crt.example.com", "staging-api.example.com", "wild1.example.com"})
+                                      "crt.example.com", "staging-api.example.com", "wild1.example.com",
+                                      "cert-only.example.com"})
         # a single-source name that only matches wildcard DNS is listed but never probed
         self.assertTrue(names["wild1.example.com"]["wildcard"])
         self.assertFalse(names["www.example.com"]["wildcard"])
-        self.assertEqual(names["www.example.com"]["sources"], ["assetfinder", "subfinder"])
-        self.assertEqual(names["staging-api.example.com"]["sources"], ["dnsgen"])
+        self.assertEqual(names["www.example.com"]["sources"], ["assetfinder", "subfinder", "tlsx"])
+        self.assertNotIn("tlsx", names["example.com"]["sources"])     # *.example.com on a certificate names nothing
+        # permutations: only names that were asked about and that puredns resolved
+        self.assertEqual(names["staging-api.example.com"]["sources"], ["alterx"])
+        # a name seen only in a certificate is added, resolved and probed
+        self.assertEqual((names["cert-only.example.com"]["sources"], names["cert-only.example.com"]["ips"]),
+                         (["tlsx"], ["10.0.0.5"]))
+        self.assertNotIn("wild1.example.com", (run_dir / "tlsx_targets.txt").read_text())
         self.assertEqual(names["dead.example.com"]["ips"], [])
         self.assertTrue(s["diff"]["first_run"])
         # ports: open ones only, and the truncated last host did not break parsing
@@ -305,6 +390,15 @@ class EndToEndTests(unittest.TestCase):
         self.assertNotIn("dangling.example.com", candidates)
         self.assertNotIn("wild1.example.com", candidates)
         self.assertNotIn("10.9.9.9", (run_dir / "nmap_targets.txt").read_text())
+        self.assertIn("cert-only.example.com", candidates)
+        # naabu looks at nmap's port list; nmap then only identifies what naabu found open
+        log = (run_dir / "pipeline.log").read_text()
+        self.assertRegex(log, r"/naabu .*-p 22,80,8080 ")
+        self.assertRegex(log, r"/nmap .*-sV .*-p 22,8080 ")
+        self.assertNotRegex(log, r"/nmap .*-sV .*--top-ports")
+        # networks are leads: the ASN and what it announces, nothing scanned
+        self.assertEqual([(n["asn"], n["name"], n["prefixes"]) for n in s["networks"]],
+                         [("AS64500", "EXAMPLE-NET, XX", ["10.0.0.0/24", "10.0.1.0/24"])])
         # nuclei: sorted by severity, duplicates and out-of-scope matches dropped
         self.assertEqual([(f["severity"], f["template"]) for f in s["findings"]],
                          [("critical", "exposed-env"), ("medium", "git-config"), ("low", "low-thing"),
@@ -325,9 +419,20 @@ class EndToEndTests(unittest.TestCase):
         shapes = {u["shape"]: u for u in s["urls"]}
         self.assertEqual(shapes["https://www.example.com/item?id="]["tags"], ["idor", "sqli"])
         self.assertEqual(shapes["https://www.example.com/view.php?file="]["sources"], ["gau"])
-        # endpoints are listed best lead first, and "Associate" is not an auth page
-        self.assertEqual(s["urls"][0]["tags"], ["lfi"])
-        self.assertEqual(s["urls"][-1]["tags"], ["admin", "auth"])
+        # endpoints are listed best lead first, and "Associate" is not an auth page;
+        # the one that no longer exists goes last
+        self.assertEqual([(u["tags"], u.get("status")) for u in s["urls"]],
+                         [(["lfi"], 200), (["admin", "auth"], None), (["idor", "sqli"], 404)])
+        # liveness asks for the shape, never for an archived URL with its values
+        asked = (run_dir / "urlcheck.txt").read_text().split()
+        self.assertIn("https://www.example.com/item?id=", asked)
+        self.assertFalse(any("id=1" in u or "a.pdf" in u for u in asked))
+        # arjun gets live endpoints without their query, never the dead one
+        self.assertEqual((run_dir / "arjun_urls.txt").read_text().split(),
+                         ["https://www.example.com/view.php", "https://admin.example.com/admin/login"])
+        self.assertEqual(s["params"], [{"url": "https://www.example.com/view.php", "params": ["debug", "redirect_url"],
+                                        "tags": ["redirect/ssrf"]}])
+        self.assertRegex(log, r"/arjun .*--headers 'X-Bug-Bounty: tester'")
         self.assertFalse(any("Associate" in k for k in shapes))
         self.assertFalse(any("not-the-target" in k or "logo.png" in k for k in shapes))
         self.assertEqual(s["counts"]["urls"], 7)
@@ -366,7 +471,8 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         run_dir, s = self._latest()
         log = (run_dir / "pipeline.log").read_text()
-        for tool in ("nmap", "httpx-toolkit", "whatweb", "katana", "ffuf", "nuclei", "massdns", "amass"):
+        for tool in ("nmap", "naabu", "tlsx", "httpx-toolkit", "whatweb", "katana", "ffuf", "nuclei", "puredns",
+                     "alterx", "arjun", "amass"):
             self.assertNotIn(f"/{tool} ", log)
         self.assertEqual((s["counts"]["live"], s["counts"]["open_ports"]), (0, 0))
         self.assertGreater(s["counts"]["interesting_urls"], 0)
@@ -376,6 +482,15 @@ class EndToEndTests(unittest.TestCase):
         run_dir, s = self._latest()
         for f in ("hosts_all.txt", "probe_candidates.txt", "live_urls.txt"):
             self.assertNotIn("admin.example.com", (run_dir / f).read_text(), f)
+
+    def test_nmap_scans_alone_without_naabu(self):
+        self.assertEqual(self._run("example.com", "-y", "--skip", "naabu")[0], 0)
+        run_dir, s = self._latest()
+        self.assertRegex((run_dir / "pipeline.log").read_text(), r"/nmap .*-sV .*--top-ports 1000 ")
+        self.assertEqual([p["port"] for p in s["ports"]], [22, 8080])
+        # and naabu's ports are kept, without service names, when nmap is the one left out
+        self.assertEqual(self._run("example.com", "-y", "--skip", "nmap")[0], 0)
+        self.assertEqual([(p["port"], p["service"]) for p in self._latest()[1]["ports"]], [(22, ""), (8080, "")])
 
     def test_ip_target_with_port(self):
         code, output = self._run("10.0.0.5:8443", "-y", "--skip", "screenshots")

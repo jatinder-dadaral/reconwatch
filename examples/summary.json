@@ -1,15 +1,15 @@
 {
   "tool": "reconwatch",
   "version": "0.1.0",
-  "workspace": "lab",
-  "run_id": 2,
+  "workspace": "127.0.0.1",
+  "run_id": 1,
   "targets": [
     "127.0.0.1"
   ],
   "scope": "127.0.0.1/32",
   "profile": "full",
-  "started": "2026-12-07T10:54:44+05:30",
-  "duration_seconds": 619.3,
+  "started": "2026-12-07T11:29:36+05:30",
+  "duration_seconds": 639.5,
   "interrupted": false,
   "stages": [
     {
@@ -43,7 +43,7 @@
       "seconds": 0.0
     },
     {
-      "name": "dnsgen",
+      "name": "alterx",
       "status": "skipped",
       "detail": "no domain targets",
       "seconds": 0.0
@@ -55,16 +55,28 @@
       "seconds": 0.7
     },
     {
-      "name": "nmap",
+      "name": "tlsx",
+      "status": "ok",
+      "detail": "0 certificates read from 2 hosts, 0 new in-scope names",
+      "seconds": 0.7
+    },
+    {
+      "name": "naabu",
       "status": "ok",
       "detail": "1 open ports on 1 of 1 IPs",
-      "seconds": 6.5
+      "seconds": 4.2
+    },
+    {
+      "name": "nmap",
+      "status": "ok",
+      "detail": "services identified on 1 ports of 1 IPs",
+      "seconds": 6.4
     },
     {
       "name": "httpx",
       "status": "ok",
       "detail": "1 live web services from 2 candidates",
-      "seconds": 6.9
+      "seconds": 7.4
     },
     {
       "name": "screenshots",
@@ -87,32 +99,44 @@
     {
       "name": "katana",
       "status": "ok",
-      "detail": "3 in-scope URLs",
-      "seconds": 12.7
+      "detail": "4 in-scope URLs",
+      "seconds": 14.8
     },
     {
       "name": "js",
       "status": "ok",
       "detail": "1 of 1 files read, 2 endpoints, 1 possible secrets",
-      "seconds": 2.3
+      "seconds": 6.0
+    },
+    {
+      "name": "urlcheck",
+      "status": "ok",
+      "detail": "1 of 2 endpoints still answer",
+      "seconds": 2.4
     },
     {
       "name": "ffuf",
       "status": "ok",
-      "detail": "6 paths on 1 of 1 services (common.txt)",
+      "detail": "7 paths on 1 of 1 services (common.txt)",
       "seconds": 95.1
+    },
+    {
+      "name": "arjun",
+      "status": "ok",
+      "detail": "1 hidden parameters on 1 of 1 endpoints tested (1 candidates)",
+      "seconds": 2.4
     },
     {
       "name": "nuclei-templates",
       "status": "ok",
       "detail": "templates are up to date",
-      "seconds": 0.8
+      "seconds": 2.0
     },
     {
       "name": "nuclei",
       "status": "ok",
       "detail": "4 findings on 1 services",
-      "seconds": 490.2
+      "seconds": 493.3
     }
   ],
   "counts": {
@@ -121,48 +145,21 @@
     "out_of_scope_dropped": 0,
     "open_ports": 1,
     "live": 1,
-    "urls": 3,
-    "interesting_urls": 1,
-    "paths": 6,
+    "urls": 4,
+    "interesting_urls": 2,
+    "paths": 7,
     "findings": 4,
     "js_files": 1,
     "secrets": 1,
+    "params": 1,
     "screenshots": 1
   },
   "diff": {
-    "first_run": false,
-    "new": {
-      "finding": [
-        "codeigniter-env @ http://127.0.0.1:8765/.env",
-        "generic-env @ http://127.0.0.1:8765/.env",
-        "git-config @ http://127.0.0.1:8765/.git/config",
-        "laravel-env @ http://127.0.0.1:8765/.env"
-      ],
-      "secret": [],
-      "attention": [
-        "http://127.0.0.1:8765/.env: sensitive-looking file answers 200: check what it exposes",
-        "http://127.0.0.1:8765/.git/HEAD: sensitive-looking file answers 200: check what it exposes",
-        "http://127.0.0.1:8765/.git/config: sensitive-looking file answers 200: check what it exposes"
-      ],
-      "host": [],
-      "port": [],
-      "http": [],
-      "js_endpoint": [],
-      "url": [
-        "http://127.0.0.1:8765/api/v1/users"
-      ],
-      "path": [
-        "http://127.0.0.1:8765/.env",
-        "http://127.0.0.1:8765/.git",
-        "http://127.0.0.1:8765/.git/HEAD",
-        "http://127.0.0.1:8765/.git/config",
-        "http://127.0.0.1:8765/index.html",
-        "http://127.0.0.1:8765/static"
-      ]
-    },
+    "first_run": true,
+    "new": {},
     "changed": [],
     "groups": [],
-    "total_new": 14
+    "total_new": 0
   },
   "findings": [
     {
@@ -258,6 +255,16 @@
       "127.0.0.1:8765/internal/admin/export?format=&user_id="
     ]
   },
+  "params": [
+    {
+      "url": "http://127.0.0.1:8765/search",
+      "params": [
+        "debug"
+      ],
+      "tags": []
+    }
+  ],
+  "networks": [],
   "whois": {
     "127.0.0.1": {
       "org": "Internet Assigned Numbers Authority",
@@ -305,14 +312,27 @@
   ],
   "urls": [
     {
-      "shape": "http://127.0.0.1:8765/api/v1/users",
-      "example": "http://127.0.0.1:8765/api/v1/users",
+      "shape": "http://127.0.0.1:8765/search?q=",
+      "example": "http://127.0.0.1:8765/search?q=test",
       "tags": [
-        "api"
+        "sqli"
       ],
       "sources": [
         "katana"
-      ]
+      ],
+      "status": 200
+    },
+    {
+      "shape": "http://127.0.0.1:8765/internal/admin/export?format=&user_id=",
+      "example": "http://127.0.0.1:8765/internal/admin/export?format=csv&user_id=1",
+      "tags": [
+        "idor",
+        "admin"
+      ],
+      "sources": [
+        "katana"
+      ],
+      "status": 404
     }
   ],
   "paths": [
@@ -343,8 +363,14 @@
     {
       "url": "http://127.0.0.1:8765/index.html",
       "status": 200,
-      "length": 185,
-      "words": 7
+      "length": 221,
+      "words": 8
+    },
+    {
+      "url": "http://127.0.0.1:8765/search",
+      "status": 200,
+      "length": 61,
+      "words": 3
     },
     {
       "url": "http://127.0.0.1:8765/static",

@@ -12,10 +12,10 @@ from .scope import Scope
 
 # Stages grouped by how much they touch the target.
 PASSIVE = ["whois", "subfinder", "assetfinder", "crtsh", "dnsx", "gau"]
-ACTIVE = ["nmap", "httpx", "screenshots", "whatweb", "katana", "js"]
+ACTIVE = ["tlsx", "naabu", "nmap", "httpx", "screenshots", "whatweb", "katana", "js", "urlcheck"]
 # amass sends nothing to the target but is slow for the few names it adds, so
-# it only runs in the full profile. dnsgen also needs massdns.
-HEAVY = ["amass", "dnsgen", "ffuf", "nuclei"]
+# it only runs in the full profile. alterx also needs puredns and massdns.
+HEAVY = ["amass", "alterx", "ffuf", "arjun", "nuclei"]
 ALL_STAGES = PASSIVE + ACTIVE + HEAVY
 NO_TARGET_TRAFFIC = set(PASSIVE) | {"amass"}   # running only these needs no authorisation prompt
 PROFILES = {
@@ -23,8 +23,8 @@ PROFILES = {
     "default": PASSIVE + ACTIVE,
     "full": PASSIVE + ACTIVE + HEAVY,
 }
-# "screenshots" and "js" are done with httpx, "crtsh" is built in.
-EXTERNAL_TOOLS = [t for t in ALL_STAGES if t not in ("crtsh", "screenshots", "js")] + ["massdns"]
+# "screenshots", "js" and "urlcheck" are done with httpx, "crtsh" is built in.
+EXTERNAL_TOOLS = [t for t in ALL_STAGES if t not in ("crtsh", "screenshots", "js", "urlcheck")] + ["puredns", "massdns"]
 
 
 @dataclass
@@ -57,6 +57,9 @@ class Ctx:
     gone: dict[str, list[str]] = field(default_factory=dict)  # kind -> assets that were there and are not now
     js_urls: list[str] = field(default_factory=list)         # JavaScript files the crawler saw
     js: dict = field(default_factory=dict)                   # JavaScript monitoring results
+    networks: list[dict] = field(default_factory=list)       # ASNs the target's addresses sit in
+    params: dict[str, dict] = field(default_factory=dict)    # url -> parameters arjun found
+    baseline: set[str] = field(default_factory=set)          # kinds recorded for the first time: not "new"
 
     def __post_init__(self):
         self.log = self.outdir / "pipeline.log"

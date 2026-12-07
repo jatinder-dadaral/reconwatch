@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import __version__
-from .active import HTTP_TRACKED, PATH_TAGS, TAG_ORDER
+from .active import DEAD, HTTP_TRACKED, PATH_TAGS, TAG_ORDER
 from .context import Ctx
 from .targets import hostname_of
 
@@ -23,7 +23,8 @@ SEVERITY_ORDER = ["critical", "high", "medium", "low", "info", "unknown"]
 DIFF_KINDS = [("finding", "nuclei findings"), ("secret", "possible secrets in JavaScript"),
               ("attention", "things worth a manual look"), ("host", "subdomains"), ("port", "open ports"),
               ("http", "live web services"), ("js_endpoint", "endpoints in JavaScript"),
-              ("url", "interesting URLs"), ("path", "paths (ffuf)")]
+              ("url", "interesting URLs"), ("param", "hidden parameters (arjun)"), ("path", "paths (ffuf)"),
+              ("network", "networks the target sits in")]
 
 KEYWORDS = {
     "admin": "admin interface", "login": "login page", "signin": "login page", "sso": "login page",
@@ -63,6 +64,10 @@ def attention(ctx: Ctx) -> list[dict]:
     for url, p in sorted(ctx.paths.items()):
         if p.get("status") == 200 and SENSITIVE.search(url.split("?", 1)[0]):
             out.append({"item": url, "why": "sensitive-looking file answers 200: check what it exposes"})
+    for shape, u in sorted(ctx.urls.items()):
+        if u.get("status") == 200 and "sensitive-file" in u["tags"] and not u.get("catchall") and shape not in ctx.paths:
+            out.append({"item": shape, "why": "sensitive-looking file from the archives still answers 200: "
+                                              "check what it exposes"})
     for key, p in sorted(ctx.ports.items()):
         if p["port"] in RISKY_PORTS:
             out.append({"item": key, "why": f"{RISKY_PORTS[p['port']]} port is open"})
@@ -106,6 +111,8 @@ def build_diff(ctx: Ctx, attention_known: bool) -> dict:
         new["attention"] = []
     if ctx.js.get("baseline"):
         new["js_endpoint"] = []
+    for kind in ctx.baseline:
+        new[kind] = []
     changed = [{"url": url, "changes": _http_changes(old, data),
                 "was": {f: old.get(f) for f in HTTP_TRACKED}, "now": {f: data.get(f) for f in HTTP_TRACKED}}
                for url, data, old in ctx.db.changed(ctx.run_id, "http")]
@@ -123,8 +130,11 @@ def build_diff(ctx: Ctx, attention_known: bool) -> dict:
 def build_summary(ctx: Ctx, meta: dict) -> dict:
     # Best lead first: by the most valuable tag, then endpoints with more tags.
     tag_rank = {t: i for i, t in enumerate(TAG_ORDER)}
-    urls = sorted(ctx.urls.items(), key=lambda kv: (min(tag_rank.get(t, 99) for t in kv[1]["tags"]),
-                                                    -len(kv[1]["tags"]), kv[0]))
+    # Endpoints known to be gone sink to the bottom; among equals one that
+    # answered goes ahead of one nobody checked.
+    urls = sorted(ctx.urls.items(), key=lambda kv: (kv[1].get("status") in DEAD,
+                                                    min(tag_rank.get(t, 99) for t in kv[1]["tags"]),
+                                                    "status" not in kv[1], -len(kv[1]["tags"]), kv[0]))
     resolved = sum(1 for h in ctx.hosts.values() if h["ips"])
     rank = {s: i for i, s in enumerate(SEVERITY_ORDER)}
     findings = sorted(ctx.findings.values(), key=lambda f: (rank.get(f["severity"], 9), f["template"], f["matched_at"]))
@@ -141,12 +151,15 @@ def build_summary(ctx: Ctx, meta: dict) -> dict:
                    "interesting_urls": len(ctx.urls), "paths": len(ctx.paths),
                    "findings": len(findings), "js_files": ctx.js.get("files", 0),
                    "secrets": len(ctx.js.get("secrets", [])),
+                   "params": sum(len(p["params"]) for p in ctx.params.values()),
                    "screenshots": len(ctx.screenshots)},
         "diff": build_diff(ctx, attention_known),
         "findings": findings,
         "attention": worth,
         "js": {"files": ctx.js.get("files", 0), "secrets": ctx.js.get("secrets", []),
                "endpoints": ctx.js.get("endpoints", [])},
+        "params": [{"url": u, **p} for u, p in sorted(ctx.params.items())],
+        "networks": ctx.networks,
         "whois": ctx.whois,
         "reverse_dns": ctx.ptr,
         "live": [{**h, "screenshot": ctx.screenshots.get(h["url"].rstrip("/"), "")} for h in ctx.live],
@@ -197,6 +210,24 @@ def _tech(h: dict) -> str:
     return ", ".join(dict.fromkeys(h["tech"] + h.get("whatweb", [])))
 
 
+def _status(u: dict) -> str:
+    """Liveness of an endpoint: its status code, or empty if nobody asked."""
+    if u.get("status") is None:
+        return ""
+    return f"{u['status']} (host answers 200 to anything)" if u.get("catchall") else str(u["status"])
+
+
+def _prefixes(n: dict) -> str:
+    if n["prefixes"]:
+        return ", ".join(n["prefixes"])
+    return f"{n['prefix_count']} prefixes: a large network, probably a hosting provider" if n["prefix_count"] else ""
+
+
+NETWORK_NOTE = ("Autonomous systems the target's addresses sit in, and what else a small one announces. "
+                "These are leads, not scope: nothing here was scanned. Ask the programme before touching "
+                "an address that is not listed in its scope.")
+
+
 def _service(p: dict) -> str:
     return " ".join(x for x in (p["service"], p["product"], p["version"]) if x)
 
@@ -240,8 +271,9 @@ def render_markdown(s: dict) -> str:
     if s["urls"]:
         L += ["## Interesting endpoints", "",
               "Parameter and path names that hint at a bug class. These are leads for manual testing, not findings.", ""]
-        L += _md_table(["Tags", "Example URL", "Sources"],
-                       [[", ".join(u["tags"]), u["example"], ", ".join(u["sources"])] for u in s["urls"][:MAX_URLS]])
+        L += _md_table(["Tags", "Example URL", "Status", "Sources"],
+                       [[", ".join(u["tags"]), u["example"], _status(u), ", ".join(u["sources"])]
+                        for u in s["urls"][:MAX_URLS]])
         if len(s["urls"]) > MAX_URLS:
             L += [f"{len(s['urls']) - MAX_URLS} more in summary.json.", ""]
     if s["js"]["files"]:
@@ -252,9 +284,19 @@ def render_markdown(s: dict) -> str:
         L += [f"- {_md(e)}" for e in s["js"]["endpoints"][:MAX_URLS]] + [""]
         if len(s["js"]["endpoints"]) > MAX_URLS:
             L += [f"{len(s['js']['endpoints']) - MAX_URLS} more in summary.json.", ""]
+    if s["params"]:
+        L += ["## Hidden parameters (arjun)", "",
+              "Parameters these endpoints react to although no collected URL uses them.", ""]
+        L += _md_table(["URL", "Parameters", "Hints"],
+                       [[p["url"], ", ".join(p["params"]), ", ".join(p["tags"])] for p in s["params"]])
     if s["paths"]:
         L += ["## Content discovery (ffuf)", ""] + _md_table(
             ["URL", "Status", "Length"], [[p["url"], p["status"], p["length"]] for p in s["paths"]])
+    if s["networks"]:
+        L += ["## Networks", "", NETWORK_NOTE, ""] + _md_table(
+            ["ASN", "Name", "Target addresses in it", "Announces"],
+            [[n["asn"], n["name"], ", ".join(n["ips"][:10]) + (f" and {len(n['ips']) - 10} more" if len(n["ips"]) > 10 else ""),
+              _prefixes(n)] for n in s["networks"]])
     if s["whois"]:
         L += ["## Whois", ""]
         for subject, info in s["whois"].items():
@@ -396,8 +438,9 @@ def render_html(s: dict) -> str:
     if s["urls"]:
         P.append('<h2>Interesting endpoints</h2><p class="note">Parameter and path names that hint at a bug class. '
                  "These are leads for manual testing, not findings.</p>" + _table(
-                     ["Tags", "Example URL", "Sources"],
-                     [[_tags(u["tags"]), _link(u["example"]), _e(", ".join(u["sources"]))] for u in s["urls"][:MAX_URLS]]))
+                     ["Tags", "Example URL", "Status", "Sources"],
+                     [[_tags(u["tags"]), _link(u["example"]), _e(_status(u)), _e(", ".join(u["sources"]))]
+                      for u in s["urls"][:MAX_URLS]]))
         if len(s["urls"]) > MAX_URLS:
             P.append(f'<p class="note">{len(s["urls"]) - MAX_URLS} more in summary.json.</p>')
     if s["js"]["files"]:
@@ -410,9 +453,19 @@ def render_html(s: dict) -> str:
         if s["js"]["endpoints"]:
             P.append(f"<details><summary>{len(s['js']['endpoints'])} endpoints</summary>" + _table(
                 ["Endpoint"], [[_e(e)] for e in s["js"]["endpoints"][:MAX_URLS]]) + "</details>")
+    if s["params"]:
+        P.append('<h2>Hidden parameters (arjun)</h2><p class="note">Parameters these endpoints react to although '
+                 "no collected URL uses them.</p>" + _table(["URL", "Parameters", "Hints"], [
+                     [_link(p["url"]), _tags(p["params"]), _tags(p["tags"])] for p in s["params"]]))
     if s["paths"]:
         P.append("<h2>Content discovery (ffuf)</h2>" + _table(["URL", "Status", "Length"], [
             [_link(p["url"]), _e(p["status"]), _e(p["length"])] for p in s["paths"]]))
+    if s["networks"]:
+        P.append(f'<h2>Networks</h2><p class="note">{_e(NETWORK_NOTE)}</p>' + _table(
+            ["ASN", "Name", "Target addresses in it", "Announces"],
+            [[_e(n["asn"]), _e(n["name"]),
+              _e(", ".join(n["ips"][:10]) + (f" and {len(n['ips']) - 10} more" if len(n["ips"]) > 10 else "")),
+              _e(_prefixes(n))] for n in s["networks"]]))
     if s["whois"]:
         P.append("<h2>Whois</h2>" + _table(["Subject", "Field", "Value"], [
             [_e(subject), _e(k), _e(", ".join(v) if isinstance(v, list) else v)]

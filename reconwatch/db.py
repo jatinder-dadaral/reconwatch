@@ -108,6 +108,11 @@ class DB:
         that what was never covered goes first and the rest rotates."""
         return dict(self.conn.execute("SELECT key, last_run FROM assets WHERE kind = ?", (kind,)).fetchall())
 
+    def data(self, kind: str) -> dict[str, dict]:
+        """key -> stored data for every asset of a kind."""
+        return {k: json.loads(d) for k, d in
+                self.conn.execute("SELECT key, data FROM assets WHERE kind = ?", (kind,)).fetchall()}
+
     def first_runs(self, kind: str) -> dict[str, int]:
         return dict(self.conn.execute("SELECT key, first_run FROM assets WHERE kind = ?", (kind,)).fetchall())
 

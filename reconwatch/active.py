@@ -1,8 +1,10 @@
 """Stages that look at the target's services: ports, web probing, technology
-fingerprinting, URL collection, content discovery and screenshots.
+fingerprinting, URL collection, endpoint liveness, content and parameter
+discovery, and screenshots.
 
-gau is passive (it queries archives, not the target); every other tool here sends traffic to the target and only ever receives hosts and
-URLs that passed the scope check.
+gau is passive (it queries archives, not the target); every other tool here
+sends traffic to the target and only ever receives hosts and URLs that passed
+the scope check.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+import secrets
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -53,9 +56,24 @@ def parse_nmap_xml(path: Path) -> dict[str, dict]:
     return ports
 
 
+def top_ports(ctx: Ctx, count: int) -> str:
+    """nmap's list of the `count` most common ports, so naabu looks at exactly
+    what nmap would have. Empty if nmap is not installed."""
+    nmap = ctx.bins.get("nmap")
+    if not nmap:
+        return ""
+    out = ctx.outdir / "top_ports.gnmap"
+    ctx.run([nmap, "-oG", "-", "-v", "--top-ports", str(count)], stdout_file=out, timeout=60, quiet=True)
+    found = re.search(r"TCP\(\d+;([0-9,-]+)\)", out.read_text(errors="replace") if out.exists() else "")
+    return found.group(1) if found else ""
+
+
 def nmap_stage(ctx: Ctx) -> None:
-    binary = ctx.tool("nmap")
-    if not binary:
+    """Port scan in two steps: naabu finds the open ports quickly, then nmap
+    identifies the services on those ports only. Without naabu, nmap does both."""
+    naabu = ctx.tool("naabu")
+    nmap = ctx.tool("nmap")
+    if not naabu and not nmap:
         return
     ips: dict[str, None] = {}
     skipped_cdn = 0
@@ -81,33 +99,75 @@ def nmap_stage(ctx: Ctx) -> None:
     fresh = sum(1 for ip in targets[: ctx.opts.max_ips] if ip not in scanned)
     over = max(0, len(targets) - ctx.opts.max_ips)
     targets = targets[: ctx.opts.max_ips]
+    first = "naabu" if naabu else "nmap"
     if not targets:
-        ctx.record("nmap", "skipped", "no IPv4 addresses to scan"
+        ctx.record(first, "skipped", "no IPv4 addresses to scan"
                    + (f" ({skipped_cdn} hosts are behind a CDN)" if skipped_cdn else ""))
         return
+    notes = ""
+    if skipped_cdn:
+        notes += f", {skipped_cdn} CDN-fronted hosts not scanned"
+    if over:
+        notes += f", {over} IPs over --max-ips left for the next run"
+    if scanned and fresh:
+        notes += f", {fresh} scanned for the first time"
     ips_file = write_lines(ctx.outdir / "nmap_targets.txt", targets)
-    out = ctx.outdir / "nmap.xml"
-    res = ctx.run([binary, "-Pn", "-sV", "--version-light", "--open", "-T4",
-                   "--top-ports", str(ctx.opts.top_ports), "--host-timeout", "15m",
-                   "-oX", str(out), "-iL", str(ips_file)], timeout=ctx.opts.nmap_timeout * 60)
-    ctx.ports = parse_nmap_xml(out)
+    opts = ctx.opts
+    complete = True
+    found: dict[str, set[int]] | None = None      # None: naabu did not run
+    if naabu:
+        spec = top_ports(ctx, opts.top_ports)
+        out = ctx.outdir / "naabu.jsonl"
+        res = ctx.run([naabu, "-list", str(ips_file), *(["-p", spec] if spec else
+                                                        ["-top-ports", "100" if opts.top_ports <= 100 else "1000"]),
+                       *(["-exclude-ports", opts.exclude_ports] if opts.exclude_ports else []),
+                       "-json", "-o", str(out), "-silent", "-Pn", "-verify", "-rate", str(opts.port_rate),
+                       "-disable-update-check"], timeout=opts.nmap_timeout * 60, quiet=True)
+        found = {}
+        for rec in read_jsonl(out):
+            ip, port = str(rec.get("ip") or ""), rec.get("port")
+            if ip in targets and isinstance(port, int):
+                found.setdefault(ip, set()).add(port)
+        complete = res.status == "ok"
+        ctx.record("naabu", res.status, f"{sum(map(len, found.values()))} open ports on {len(found)} of "
+                                        f"{len(targets)} IPs" + notes, res.seconds)
+    nmap_ok = False
+    if nmap and (found is None or found) and not ctx.stopped:
+        out = ctx.outdir / "nmap.xml"
+        cmd = [nmap, "-Pn", "-sV", "--version-light", "--open", "-T4", "--host-timeout", "15m", "-oX", str(out)]
+        if found is None:
+            cmd += ["--top-ports", str(opts.top_ports), "-iL", str(ips_file)]
+            if opts.exclude_ports:
+                cmd += ["--exclude-ports", opts.exclude_ports]
+        else:
+            # Only the ports naabu saw open, only on the addresses that have any.
+            cmd += ["-p", ",".join(map(str, sorted(set().union(*found.values())))),
+                    "-iL", str(write_lines(ctx.outdir / "nmap_service_targets.txt", sorted(found)))]
+        res = ctx.run(cmd, timeout=opts.nmap_timeout * 60)
+        ctx.ports = parse_nmap_xml(out)
+        nmap_ok = res.status == "ok"
+        complete = complete and nmap_ok
+        on = len({p["ip"] for p in ctx.ports.values()})
+        ctx.record("nmap", res.status, f"{len(ctx.ports)} open ports on {on} of {len(targets)} IPs" + notes
+                   if found is None else f"services identified on {len(ctx.ports)} ports of {on} IPs", res.seconds)
+    elif nmap:
+        ctx.record("nmap", "skipped", "run was interrupted" if ctx.stopped else "naabu found no open ports")
+    # Where nmap did not finish (or is not installed) the ports naabu found are
+    # kept without a service name rather than lost.
+    if found and not nmap_ok:
+        for ip, ports in found.items():
+            for port in ports:
+                ctx.ports.setdefault(f"{ip}:{port}/tcp", {"ip": ip, "port": port, "proto": "tcp", "service": "",
+                                                          "product": "", "version": "", "tunnel": ""})
     ctx.db.upsert(ctx.run_id, "port", ctx.ports)
     # A scan that was cut short only counts for the addresses it reported on.
-    done = targets if res.status == "ok" else sorted({p["ip"] for p in ctx.ports.values()})
+    done = targets if complete else sorted({p["ip"] for p in ctx.ports.values()})
     ctx.db.upsert(ctx.run_id, "nmap_scanned", {ip: {} for ip in done})
     # A port is gone if it was open the last time its address was scanned and
     # a completed scan of that address no longer shows it.
-    if res.status == "ok":
+    if complete:
         ctx.gone["port"] = [key for key, p, last in ctx.db.not_seen(ctx.run_id, "port", 1)
                             if p.get("ip") in scanned and p["ip"] in done and last >= scanned[p["ip"]]]
-    detail = f"{len(ctx.ports)} open ports on {len({p['ip'] for p in ctx.ports.values()})} of {len(targets)} IPs"
-    if skipped_cdn:
-        detail += f", {skipped_cdn} CDN-fronted hosts not scanned"
-    if over:
-        detail += f", {over} IPs over --max-ips left for the next run"
-    if scanned and fresh:
-        detail += f", {fresh} scanned for the first time"
-    ctx.record("nmap", res.status, detail, res.seconds)
 
 
 # ---------------------------------------------------- httpx + screenshots ----
@@ -389,6 +449,134 @@ def urls_stage(ctx: Ctx) -> None:
     ctx.url_total = len(all_urls)
     write_lines(ctx.outdir / "urls_all.txt", all_urls)
     ctx.db.upsert(ctx.run_id, "url", ctx.urls)
+
+
+# ------------------------------------------------- endpoint liveness ----
+
+DEAD = (404, 410)
+
+
+def _live_netlocs(ctx: Ctx) -> set[str]:
+    return {urlsplit(h["url"]).netloc.lower() for h in ctx.live}
+
+
+def urlcheck_stage(ctx: Ctx) -> None:
+    """Ask each interesting endpoint whether it still exists. Archives go back
+    years, so most of what they list is gone; the status tells a tester which
+    leads are worth opening.
+
+    The request is the endpoint's shape: parameter names with empty values. An
+    archived URL can carry someone's old token or trigger an action, so it is
+    never replayed as it was. Only hosts that answered in this run are asked."""
+    tag_rank = {t: i for i, t in enumerate(TAG_ORDER)}
+    known = ctx.db.data("url_checked")
+    for shape, u in ctx.urls.items():          # last known status for what this run does not reach
+        if shape in known and known[shape].get("status") is not None:
+            u["status"] = known[shape]["status"]
+    live = _live_netlocs(ctx)
+    shapes = [s for s in ctx.urls if urlsplit(s).netloc in live]
+    if not shapes:
+        if "urlcheck" in ctx.enabled:
+            ctx.record("urlcheck", "skipped", "no interesting endpoints on live hosts")
+        return
+    binary = ctx.tool("urlcheck", "httpx")
+    if not binary:
+        return
+    # Capped: endpoints never checked first, best lead first, then the ones
+    # checked longest ago.
+    checked = ctx.db.last_runs("url_checked")
+    shapes.sort(key=lambda s: (checked.get(s, 0), min(tag_rank.get(t, 99) for t in ctx.urls[s]["tags"]), s))
+    over = max(0, len(shapes) - ctx.opts.url_probe_max)
+    shapes = shapes[: ctx.opts.url_probe_max]
+    # One made-up path per host shows whether it answers 200 to anything, in
+    # which case a 200 from that host proves nothing.
+    token = secrets.token_hex(8)
+    canaries = {f"{urlsplit(s).scheme}://{urlsplit(s).netloc}/{token}": urlsplit(s).netloc for s in shapes}
+    out = ctx.outdir / "urlcheck.jsonl"
+    res = ctx.run([binary, "-l", str(write_lines(ctx.outdir / "urlcheck.txt", [*canaries, *shapes])),
+                   "-json", "-o", str(out), "-silent", "-status-code", "-content-length",
+                   "-rate-limit", str(ctx.opts.rate_limit), "-threads", str(ctx.opts.threads),
+                   "-timeout", "10", "-retries", "1", *ctx.headers("-H")], timeout=3600)
+    status: dict[str, int] = {}
+    for rec in read_jsonl(out):
+        if isinstance(rec.get("status_code"), int):
+            status[str(rec.get("input") or rec.get("url") or "")] = rec["status_code"]
+    catchall = {host for url, host in canaries.items() if 200 <= status.get(url, 0) < 300}
+    done: dict[str, dict] = {}
+    for s in shapes:
+        u = ctx.urls[s]
+        if s in status:
+            u["status"] = status[s]
+            if urlsplit(s).netloc in catchall:
+                u["catchall"] = True
+            done[s] = {"status": status[s]}
+        elif res.status == "ok":
+            u.pop("status", None)
+            done[s] = {"status": None}
+    ctx.db.upsert(ctx.run_id, "url_checked", done)
+    alive = sum(1 for s in shapes if ctx.urls[s].get("status") not in (None, *DEAD))
+    detail = f"{alive} of {len(shapes)} endpoints still answer"
+    if catchall:
+        detail += f", {len(catchall)} hosts answer 200 to any path"
+    if over:
+        detail += f", {over} over --url-probe-max left for the next run"
+    ctx.record("urlcheck", res.status, detail, res.seconds)
+
+
+# ---------------------------------------------------------------- arjun ----
+
+def arjun_stage(ctx: Ctx) -> None:
+    """Look for parameters an endpoint accepts but no URL ever showed. arjun
+    sends a few hundred requests per endpoint, so only the best few are tested
+    in each run and the choice rotates."""
+    if "arjun" not in ctx.enabled:
+        ctx.record("arjun", "skipped", "not enabled (use --profile full)")
+        return
+    tag_rank = {t: i for i, t in enumerate(TAG_ORDER)}
+    live = _live_netlocs(ctx)
+    ranked: dict[str, tuple] = {}
+    seen: dict[str, set[str]] = {}             # endpoint -> parameter names some URL already uses
+    for shape, u in ctx.urls.items():
+        parts = urlsplit(shape)
+        seen.setdefault(f"{parts.scheme}://{parts.netloc}{parts.path}", set()).update(
+            k for k, _ in parse_qsl(parts.query, keep_blank_values=True))
+        # A file has no parameters to find, and neither has a page that is gone.
+        if parts.netloc not in live or "sensitive-file" in u["tags"] or u.get("status") in DEAD:
+            continue
+        base = f"{parts.scheme}://{parts.netloc}{parts.path}"
+        rank = ("status" not in u, min(tag_rank.get(t, 99) for t in u["tags"]))
+        ranked[base] = min(rank, ranked.get(base, rank))
+    if not ranked:
+        ctx.record("arjun", "skipped", "no live endpoints to test")
+        return
+    binary = ctx.tool("arjun")
+    if not binary:
+        return
+    tested = ctx.db.last_runs("arjun_done")
+    chosen = sorted(ranked, key=lambda b: (tested.get(b, 0), ranked[b], b))[: ctx.opts.arjun_urls]
+    out = ctx.outdir / "arjun.json"
+    cmd = [binary, "-i", str(write_lines(ctx.outdir / "arjun_urls.txt", chosen)), "-oJ", str(out), "-m", "GET",
+           "-t", "5", "--rate-limit", str(ctx.opts.rate_limit), "-T", "10", "-q", "--disable-redirects"]
+    if ctx.opts.header:
+        cmd += ["--headers", "\n".join(ctx.opts.header)]
+    res = ctx.run(cmd, timeout=1800, quiet=True)
+    try:
+        results = json.loads(out.read_text(errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        results = {}
+    for url, info in (results.items() if isinstance(results, dict) else []):
+        names = sorted({str(n) for n in as_list(info.get("params") if isinstance(info, dict) else None)}
+                       - {n for n in as_list(info.get("params") if isinstance(info, dict) else None)
+                          if str(n).lower() in seen.get(url, set())})
+        if names and ctx.scope.allows(url):
+            lowered = {n.lower() for n in names}
+            ctx.params[url] = {"params": names, "tags": [t for t, known in PARAM_TAGS.items() if known & lowered]}
+    ctx.db.upsert(ctx.run_id, "param", {f"{url}?{n}=": {} for url, p in ctx.params.items() for n in p["params"]})
+    if res.status == "ok":
+        ctx.db.upsert(ctx.run_id, "arjun_done", {b: {} for b in chosen})
+    ctx.record("arjun", res.status, f"{sum(len(p['params']) for p in ctx.params.values())} hidden parameters on "
+                                    f"{len(ctx.params)} of {len(chosen)} endpoints tested ({len(ranked)} candidates)",
+               res.seconds)
 
 
 # ----------------------------------------------------------------- ffuf ----

@@ -14,7 +14,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, active, discovery, jsmon, report, runner
+from . import __version__, active, discovery, jsmon, report, runner, scopeimport
 from .context import ALL_STAGES, EXTERNAL_TOOLS, NO_TARGET_TRAFFIC, PROFILES, Ctx
 from .db import DB
 from .runner import say
@@ -36,11 +36,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-n", "--name", help="workspace name (default: the target, or the list file's name)")
     p.add_argument("-o", "--output", default="data", metavar="DIR", help="base data directory (default: data)")
     p.add_argument("-p", "--profile", choices=sorted(PROFILES), default="default",
-                   help="passive: no traffic to the target; default: + nmap, httpx, screenshots, whatweb, "
-                        "katana, js; full: + amass, dnsgen/massdns, ffuf and nuclei")
+                   help="passive: no traffic to the target; default: + tlsx, naabu, nmap, httpx, screenshots, "
+                        "whatweb, katana, js, urlcheck; full: + amass, alterx/puredns, ffuf, arjun and nuclei")
     p.add_argument("--skip", default="", metavar="STAGES", help="comma-separated stages to leave out")
     p.add_argument("--only", default="", metavar="STAGES", help="run only these stages (overrides the profile)")
     p.add_argument("--scope", metavar="FILE", help="scope file; default is each domain with its subdomains and each IP")
+    p.add_argument("--import-scope", metavar="PLATFORM:HANDLE",
+                   help="write a draft scope file from a public programme (hackerone:HANDLE or bugcrowd:HANDLE) and exit")
     p.add_argument("-x", "--exclude", action="append", default=[], metavar="PATTERN",
                    help="out-of-scope host, *.wildcard or CIDR (repeatable)")
     p.add_argument("-y", "--authorized", action="store_true",
@@ -49,21 +51,30 @@ def build_parser() -> argparse.ArgumentParser:
                    help="header added to every web request, e.g. the one a bug bounty programme asks for")
     p.add_argument("--rate-limit", type=int, default=50, metavar="N", help="requests per second (default: 50)")
     p.add_argument("--threads", type=int, default=25, metavar="N", help="probe threads (default: 25)")
-    p.add_argument("--top-ports", type=int, default=1000, metavar="N", help="nmap: ports per IP (default: 1000)")
-    p.add_argument("--max-ips", type=int, default=50, metavar="N", help="nmap: most IPs to scan (default: 50)")
-    p.add_argument("--nmap-timeout", type=int, default=90, metavar="MIN", help="nmap: stop after MIN minutes")
+    p.add_argument("--top-ports", type=int, default=1000, metavar="N",
+                   help="naabu/nmap: most common ports to check per IP (default: 1000)")
+    p.add_argument("--max-ips", type=int, default=100, metavar="N",
+                   help="naabu/nmap: most IPs to scan per run (default: 100)")
+    p.add_argument("--exclude-ports", default="", metavar="LIST",
+                   help="naabu/nmap: ports never to scan, e.g. 25,9100 (for programmes that forbid some)")
+    p.add_argument("--port-rate", type=int, default=1000, metavar="N", help="naabu: packets per second (default: 1000)")
+    p.add_argument("--nmap-timeout", type=int, default=90, metavar="MIN", help="naabu, nmap: stop each after MIN minutes")
     p.add_argument("--amass-timeout", type=int, default=5, metavar="MIN", help="amass: minutes per domain (default: 5)")
     p.add_argument("--archive-timeout", type=int, default=15, metavar="MIN",
                    help="gau: stop after MIN minutes (default: 15)")
     p.add_argument("--all-sources", action="store_true", help="subfinder: use all sources (slower)")
     p.add_argument("--crawl-depth", type=int, default=2, metavar="N", help="katana: crawl depth (default: 2)")
-    p.add_argument("--permute-seeds", type=int, default=200, metavar="N", help="dnsgen: names to permute (default: 200)")
+    p.add_argument("--permute-seeds", type=int, default=200, metavar="N", help="alterx: names to permute (default: 200)")
     p.add_argument("--permute-max", type=int, default=200000, metavar="N",
-                   help="massdns: most permutations to resolve (default: 200000)")
+                   help="puredns: most permutations to resolve (default: 200000)")
     p.add_argument("--resolvers", metavar="FILE",
-                   help="dnsx/massdns: file of DNS resolver IPs (default: the system resolver)")
+                   help="dnsx/puredns: file of IPv4 DNS resolvers (default: the system resolver)")
     p.add_argument("--wordlist", metavar="FILE", help="ffuf: wordlist (default: seclists/dirb common.txt)")
     p.add_argument("--ffuf-hosts", type=int, default=10, metavar="N", help="ffuf: most hosts to fuzz (default: 10)")
+    p.add_argument("--url-probe-max", type=int, default=500, metavar="N",
+                   help="urlcheck: most endpoints to check per run (default: 500)")
+    p.add_argument("--arjun-urls", type=int, default=10, metavar="N",
+                   help="arjun: most endpoints to test for hidden parameters per run (default: 10)")
     p.add_argument("--nuclei-severity", default="low,medium,high,critical", metavar="LIST",
                    help="nuclei: severities to run (default: low,medium,high,critical)")
     p.add_argument("--nuclei-templates", metavar="PATH", help="nuclei: run only this template file or directory")
@@ -155,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.doctor:
         return doctor()
+    if args.import_scope:
+        return scopeimport.run(args.import_scope, say)
 
     # ---- validate input --------------------------------------------------
     if not args.targets and not args.list:
@@ -168,9 +181,11 @@ def main(argv: list[str] | None = None) -> int:
     if not targets:
         parser.error("no targets found in the input")
     for name in ("rate_limit", "threads", "top_ports", "max_ips", "amass_timeout", "crawl_depth", "ffuf_hosts",
-                 "js_max"):
+                 "js_max", "port_rate", "url_probe_max", "arjun_urls"):
         if getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} must be at least 1")
+    if not re.fullmatch(r"(\d{1,5}(-\d{1,5})?(,\d{1,5}(-\d{1,5})?)*)?", args.exclude_ports):
+        parser.error(f"invalid --exclude-ports {args.exclude_ports!r}; expected e.g. 25,9100 or 8000-8100")
     if args.resolvers and not Path(args.resolvers).is_file():
         parser.error(f"resolvers file not found: {args.resolvers}")
     severities = {s.strip().lower() for s in args.nuclei_severity.split(",") if s.strip()}
@@ -234,12 +249,16 @@ def main(argv: list[str] | None = None) -> int:
             ("Subdomain enumeration", discovery.subdomain_stage),
             ("Permutations", discovery.permute_stage),
             ("DNS resolution", discovery.resolve_stage),
+            ("TLS certificates", discovery.tls_stage),
+            ("Networks", discovery.network_stage),
             ("Port scan", active.nmap_stage),
             ("Web probing and screenshots", active.probe_stage),
             ("Technology fingerprinting", active.whatweb_stage),
             ("URL collection", active.urls_stage),
             ("JavaScript", jsmon.js_stage),
+            ("Endpoint liveness", active.urlcheck_stage),
             ("Content discovery", active.ffuf_stage),
+            ("Parameter discovery", active.arjun_stage),
             ("Vulnerability checks", active.nuclei_stage),
         ):
             say(f"== {title}")

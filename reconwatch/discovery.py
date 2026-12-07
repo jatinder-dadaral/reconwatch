@@ -1,10 +1,13 @@
-"""Discovery stages: whois, subdomain enumeration, permutations, DNS resolution.
+"""Discovery stages: whois, subdomain enumeration, permutations, DNS resolution,
+TLS certificate names and network ownership.
 
-Nothing here sends traffic to the target's own servers except DNS lookups.
+Only the TLS stage sends traffic to the target's own servers; the rest is DNS
+lookups and third-party sources.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import secrets
@@ -208,7 +211,7 @@ def subdomain_stage(ctx: Ctx) -> None:
                        seconds)
 
 
-# -------------------------------------------- permutations (dnsgen+massdns) ----
+# ------------------------------------------- permutations (alterx+puredns) ----
 
 def _wildcard_ips(domain: str) -> set[str]:
     """IPs a wildcard DNS record returns for names that cannot exist."""
@@ -229,33 +232,27 @@ def wildcard_map(ctx: Ctx) -> dict[str, set]:
     return ctx.wildcards
 
 
-def parse_massdns(path: Path) -> dict[str, set[str]]:
-    """massdns simple output: `name. A 1.2.3.4` / `name. CNAME target.`"""
-    out: dict[str, set[str]] = {}
-    for line in iter_lines(path):
-        parts = line.split()
-        if len(parts) >= 3 and parts[1] in ("A", "CNAME"):
-            out.setdefault(parts[0].rstrip(".").lower(), set()).add(
-                parts[2].rstrip(".") if parts[1] == "A" else "cname")
-    return out
-
-
 def permute_stage(ctx: Ctx) -> None:
-    if "dnsgen" not in ctx.enabled:
-        ctx.record("dnsgen", "skipped", "not enabled (use --profile full)")
+    """Guess names from the known ones (`api` -> `api-dev`, `staging-api`) with
+    alterx and keep the ones that resolve. puredns does the resolving: it
+    detects wildcard zones at any depth, which a check on the root alone misses."""
+    if "alterx" not in ctx.enabled:
+        ctx.record("alterx", "skipped", "not enabled (use --profile full)")
         return
     if not ctx.domains:
-        ctx.record("dnsgen", "skipped", "no domain targets")
+        ctx.record("alterx", "skipped", "no domain targets")
         return
-    dnsgen = ctx.tool("dnsgen")
-    massdns = ctx.tool("dnsgen", "massdns") if dnsgen else None
-    if not (dnsgen and massdns):
+    alterx = ctx.tool("alterx")
+    puredns = ctx.tool("alterx", "puredns") if alterx else None
+    massdns = ctx.tool("alterx", "massdns") if puredns else None
+    if not (alterx and puredns and massdns):
         return
     t0 = time.monotonic()
     work = ctx.outdir / "permutations"
     seeds = write_lines(work / "seeds.txt", sorted(ctx.hosts)[: ctx.opts.permute_seeds])
-    generated = work / "dnsgen.txt"
-    ctx.run([dnsgen, str(seeds)], stdout_file=generated, timeout=600)
+    generated = work / "alterx.txt"
+    ctx.run([alterx, "-l", str(seeds), "-enrich", "-silent", "-disable-update-check",
+             "-limit", str(ctx.opts.permute_max * 2), "-o", str(generated)], timeout=600)
     candidates = []
     for name in iter_lines(generated, limit=2_000_000):
         name = name.lower()
@@ -264,20 +261,17 @@ def permute_stage(ctx: Ctx) -> None:
             if len(candidates) >= ctx.opts.permute_max:
                 break
     if not candidates:
-        ctx.record("dnsgen", "ok", "no new candidate names generated", time.monotonic() - t0)
+        ctx.record("alterx", "ok", "no new candidate names generated", time.monotonic() - t0)
         return
     cand_file = write_lines(work / "candidates.txt", candidates)
-    resolved = work / "massdns.txt"
-    res = ctx.run([massdns, "-r", str(resolvers_file(ctx)), "-t", "A", "-o", "S", "-q", "-s", "500",
-                   "-w", str(resolved), str(cand_file)], timeout=1800)
-    wildcard = wildcard_map(ctx)
-    added = 0
-    for name, answers in parse_massdns(resolved).items():
-        ips = answers - {"cname"}
-        if ips and ips <= wildcard.get(ctx.root_of(name), set()):
-            continue        # only resolves because of a wildcard record
-        added += ctx.add_host(name, "dnsgen") and len(ctx.hosts[name]["sources"]) == 1
-    ctx.record("dnsgen", res.status, f"{len(candidates)} permutations tried with massdns, {added} new names resolve",
+    resolved = work / "puredns.txt"
+    resolvers = str(resolvers_file(ctx))
+    res = ctx.run([puredns, "resolve", str(cand_file), "--bin", massdns, "--resolvers", resolvers,
+                   "--resolvers-trusted", resolvers, "--rate-limit", "500", "--rate-limit-trusted", "200",
+                   "--write", str(resolved), "--quiet"], timeout=1800, quiet=True)
+    wanted = set(candidates)
+    added = sum(ctx.add_host(name.lower(), "alterx") for name in iter_lines(resolved) if name.lower() in wanted)
+    ctx.record("alterx", res.status, f"{len(candidates)} permutations tried with puredns, {added} new names resolve",
                time.monotonic() - t0)
 
 
@@ -293,16 +287,20 @@ def _resolve_with_socket(names: list[str]) -> dict[str, list[str]]:
         return dict(pool.map(lookup, names))
 
 
-def resolve_stage(ctx: Ctx) -> None:
-    names = sorted(ctx.hosts)
+def resolve_stage(ctx: Ctx, only: list[str] | None = None) -> None:
+    """Resolve every known name, or just `only` when a later stage (TLS
+    certificates) has added a few more."""
+    names = sorted(ctx.hosts) if only is None else sorted(only)
+    extra = "" if only is None else "_extra"
     t0 = time.monotonic()
     binary = ctx.bins.get("dnsx") if "dnsx" in ctx.enabled else None
     if ctx.stopped:
         ctx.record("dnsx", "skipped", "run was interrupted")
         return
     if names and binary:
-        hosts_file = write_lines(ctx.outdir / "hosts_all.txt", names)
-        out = ctx.outdir / "dnsx.jsonl"
+        write_lines(ctx.outdir / "hosts_all.txt", sorted(ctx.hosts))
+        hosts_file = write_lines(ctx.outdir / f"hosts_input{extra}.txt", names)
+        out = ctx.outdir / f"dnsx{extra}.jsonl"
         res = ctx.run([binary, "-l", str(hosts_file), "-a", "-cname", "-resp", "-cdn", "-json",
                        "-silent", "-t", "20", "-retry", "3", "-r", str(resolvers_file(ctx)),
                        "-o", str(out)], timeout=3600)
@@ -326,7 +324,7 @@ def resolve_stage(ctx: Ctx) -> None:
         status, tool = "ok", "dnsx (fallback: system resolver)"
     else:
         status, tool = ("ok" if ctx.ips and binary else "skipped"), "dnsx"
-    if ctx.ips and binary and not ctx.stopped:
+    if ctx.ips and binary and not ctx.stopped and only is None:
         ips_file = write_lines(ctx.outdir / "ips_input.txt", ctx.ips)
         out = ctx.outdir / "dnsx_ptr.jsonl"
         ctx.run([binary, "-l", str(ips_file), "-ptr", "-resp", "-json", "-silent", "-o", str(out)], timeout=600)
@@ -345,7 +343,7 @@ def resolve_stage(ctx: Ctx) -> None:
                 h["wildcard"] = True
                 flagged += 1
     resolved = [n for n in names if ctx.hosts[n]["ips"]]
-    write_lines(ctx.outdir / "hosts_resolved.txt", resolved)
+    write_lines(ctx.outdir / "hosts_resolved.txt", [n for n in sorted(ctx.hosts) if ctx.hosts[n]["ips"]])
     # `resolves` and `cname_to` are what the diff watches: a known name that
     # starts or stops resolving, or whose CNAME now points somewhere else.
     # After a cut-short lookup a name without an answer says nothing, so its
@@ -359,6 +357,106 @@ def resolve_stage(ctx: Ctx) -> None:
     if flagged:
         skipped = sum(1 for n in resolved if not ctx.probeable(n))
         detail += f", {flagged} match wildcard DNS ({skipped} of them single-source, not probed)"
-    if ctx.ips:
+    if ctx.ips and only is None:
         detail += f", {len(ctx.ptr)} of {len(ctx.ips)} IPs have reverse DNS"
-    ctx.record(tool, status, detail, time.monotonic() - t0)
+    ctx.record(tool if only is None else "dnsx (names from certificates)", status, detail, time.monotonic() - t0)
+
+
+# ------------------------------------------------- TLS certificate names ----
+
+def tls_stage(ctx: Ctx) -> None:
+    """Read the certificate each host serves on 443. Its subject alternative
+    names often list sibling hosts no passive source knows; in-scope ones join
+    the host list and are resolved before the port scan."""
+    targets = [n for n in sorted(ctx.hosts) if ctx.probeable(n)] + ctx.ips + ctx.extra_probe
+    if not targets:
+        if "tlsx" in ctx.enabled:
+            ctx.record("tlsx", "skipped", "nothing resolved to connect to")
+        return
+    binary = ctx.tool("tlsx")
+    if not binary:
+        return
+    out = ctx.outdir / "tlsx.jsonl"
+    res = ctx.run([binary, "-l", str(write_lines(ctx.outdir / "tlsx_targets.txt", targets)), "-san", "-cn",
+                   "-json", "-silent", "-c", str(ctx.opts.threads), "-timeout", "8", "-o", str(out)],
+                  timeout=1800, quiet=True)
+    before, certs, added = set(ctx.hosts), 0, []
+    for rec in read_jsonl(out):
+        certs += 1
+        for name in as_list(rec.get("subject_an")) + as_list(rec.get("subject_cn")):
+            name = str(name).strip().lower().rstrip(".")
+            # A wildcard entry names no host in particular.
+            if not name.startswith("*.") and ctx.add_host(name, "tlsx") and name not in before and name not in added:
+                added.append(name)
+    ctx.record("tlsx", res.status, f"{certs} certificates read from {len(targets)} hosts, {len(added)} new in-scope names",
+               res.seconds)
+    if added and not ctx.stopped:
+        resolve_stage(ctx, only=added)
+
+
+# ------------------------------------------------------ network ownership ----
+
+def _whois_query(server: str, text: str, timeout: int = 20) -> str:
+    with socket.create_connection((server, 43), timeout=timeout) as sock:
+        sock.sendall(text.encode())
+        chunks = []
+        while len(chunks) < 4096:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    return b"".join(chunks).decode(errors="replace")
+
+
+def _public(ip: str) -> bool:
+    return ":" not in ip and ipaddress.ip_address(ip).is_global
+
+
+def network_stage(ctx: Ctx) -> None:
+    """Which autonomous systems the target's own addresses sit in, and what
+    else those announce. A company-owned AS points at address space worth
+    asking the programme about. These are leads: nothing here is added to the
+    scope or scanned."""
+    if "whois" not in ctx.enabled or ctx.stopped:
+        return
+    ips: dict[str, None] = dict.fromkeys(ctx.ips)
+    for h in ctx.hosts.values():
+        if not h["cdn"]:
+            ips.update(dict.fromkeys(h["ips"]))
+    # Private and loopback addresses belong to no public network.
+    sample = [ip for ip in ips if _public(ip)][:200]
+    if not sample:
+        return
+    t0 = time.monotonic()
+    try:
+        # Team Cymru's bulk interface: one connection for all addresses.
+        text = _whois_query("whois.cymru.com", "begin\nverbose\n" + "\n".join(sample) + "\nend\n")
+    except OSError as exc:
+        ctx.record("networks", "skipped", f"ASN lookup unavailable: {exc}")
+        return
+    found: dict[str, dict] = {}
+    for line in text.splitlines():
+        cols = [c.strip() for c in line.split("|")]
+        if len(cols) >= 7 and cols[0].isdigit():
+            net = found.setdefault("AS" + cols[0], {"asn": "AS" + cols[0], "name": cols[6], "ips": [],
+                                                    "prefixes": [], "prefix_count": 0})
+            net["ips"].append(cols[1])
+    # What each AS announces, from the RADB routing registry. A hosting
+    # provider announces thousands of prefixes that say nothing about the
+    # target, so only small networks are listed.
+    for net in sorted(found.values(), key=lambda n: -len(n["ips"]))[:8]:
+        if ctx.stopped:
+            break
+        try:
+            routes = re.findall(r"^route:\s+(\S+)", _whois_query("whois.radb.net", f"-i origin {net['asn']}\n"), re.M)
+        except OSError:
+            continue
+        routes = sorted(set(routes))
+        net["prefix_count"] = len(routes)
+        net["prefixes"] = routes if len(routes) <= 40 else []
+    ctx.networks = sorted(found.values(), key=lambda n: (-len(n["ips"]), n["asn"]))
+    ctx.db.upsert(ctx.run_id, "network", {f"{n['asn']} {n['name']}": {} for n in ctx.networks})
+    if not ctx.db.mark_done(ctx.run_id, "networks"):
+        ctx.baseline.add("network")
+    ctx.record("networks", "ok", f"{len(sample)} addresses sit in {len(ctx.networks)} autonomous systems",
+               time.monotonic() - t0)
