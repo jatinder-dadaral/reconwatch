@@ -8,15 +8,15 @@
   ],
   "scope": "127.0.0.1/32",
   "profile": "full",
-  "started": "2026-12-04T14:23:51+05:30",
-  "duration_seconds": 166.2,
+  "started": "2026-12-07T10:31:07+05:30",
+  "duration_seconds": 570.2,
   "interrupted": false,
   "stages": [
     {
       "name": "whois",
       "status": "ok",
       "detail": "1 of 1 lookups returned data",
-      "seconds": 0.7
+      "seconds": 0.6
     },
     {
       "name": "subfinder",
@@ -52,37 +52,31 @@
       "name": "dnsx",
       "status": "ok",
       "detail": "0 of 0 names resolve, 0 of 1 IPs have reverse DNS",
-      "seconds": 0.9
+      "seconds": 0.7
     },
     {
       "name": "nmap",
       "status": "ok",
       "detail": "1 open ports on 1 of 1 IPs",
-      "seconds": 6.3
-    },
-    {
-      "name": "httprobe",
-      "status": "ok",
-      "detail": "1 responding URLs from 2 candidates",
-      "seconds": 0.0
+      "seconds": 6.5
     },
     {
       "name": "httpx",
       "status": "ok",
-      "detail": "1 live web services",
-      "seconds": 2.2
+      "detail": "1 live web services from 2 candidates",
+      "seconds": 6.8
+    },
+    {
+      "name": "screenshots",
+      "status": "ok",
+      "detail": "1 screenshots of 1 services",
+      "seconds": 0.0
     },
     {
       "name": "whatweb",
       "status": "ok",
       "detail": "fingerprinted 1 of 1 services",
-      "seconds": 2.8
-    },
-    {
-      "name": "waybackurls",
-      "status": "skipped",
-      "detail": "no domain targets",
-      "seconds": 0.0
+      "seconds": 3.1
     },
     {
       "name": "gau",
@@ -99,20 +93,14 @@
     {
       "name": "ffuf",
       "status": "ok",
-      "detail": "5 paths on 1 hosts (common.txt)",
+      "detail": "5 paths on 1 of 1 services (common.txt)",
       "seconds": 95.1
     },
     {
       "name": "nuclei",
       "status": "ok",
-      "detail": "3 findings on 1 services",
-      "seconds": 45.4
-    },
-    {
-      "name": "aquatone",
-      "status": "ok",
-      "detail": "1 screenshots of 1 services",
-      "seconds": 2.1
+      "detail": "4 findings on 1 services",
+      "seconds": 446.5
     }
   ],
   "counts": {
@@ -124,7 +112,7 @@
     "urls": 1,
     "interesting_urls": 0,
     "paths": 5,
-    "findings": 3,
+    "findings": 4,
     "screenshots": 1
   },
   "diff": {
@@ -132,6 +120,7 @@
     "new": {
       "finding": [
         "codeigniter-env @ http://127.0.0.1:8765/.env",
+        "generic-env @ http://127.0.0.1:8765/.env",
         "git-config @ http://127.0.0.1:8765/.git/config",
         "laravel-env @ http://127.0.0.1:8765/.env"
       ],
@@ -148,7 +137,7 @@
       ]
     },
     "changed": [],
-    "total_new": 8
+    "total_new": 9
   },
   "findings": [
     {
@@ -161,6 +150,20 @@
         "config",
         "exposure",
         "codeigniter",
+        "vuln"
+      ],
+      "extracted": []
+    },
+    {
+      "template": "generic-env",
+      "name": "Generic Env File Disclosure",
+      "severity": "high",
+      "matched_at": "http://127.0.0.1:8765/.env",
+      "description": "A .env file was discovered containing sensitive information like database credentials and tokens. It should not be publicly accessible.",
+      "tags": [
+        "config",
+        "exposure",
+        "env",
         "vuln"
       ],
       "extracted": []
@@ -247,7 +250,7 @@
         "PasswordField[pass]",
         "Python[3.14.8]"
       ],
-      "screenshot": "aquatone/screenshots/http__127_0_0_1__8765__da39a3ee5e6b4b0d.png"
+      "screenshot": "httpx_store/screenshot/127.0.0.1_8765/feca866844f446661b769acf6ba4bd5745189629.png"
     }
   ],
   "ports": [

@@ -1,6 +1,6 @@
 # Recon report: lab
 
-Run #2 started 2026-12-04T14:23:51+05:30, took 166.2 s, profile `full`.
+Run #2 started 2026-12-07T10:31:07+05:30, took 570.2 s, profile `full`.
 
 Targets: 127.0.0.1  
 Scope: 127.0.0.1/32
@@ -9,9 +9,10 @@ Scope: 127.0.0.1/32
 
 ## New since last run
 
-**New nuclei findings (3)**
+**New nuclei findings (4)**
 
 - codeigniter-env @ http://127.0.0.1:8765/.env
+- generic-env @ http://127.0.0.1:8765/.env
 - git-config @ http://127.0.0.1:8765/.git/config
 - laravel-env @ http://127.0.0.1:8765/.env
 
@@ -30,6 +31,7 @@ Template matches. Confirm each one by hand before reporting it.
 | Severity | Finding | Matched at | Template |
 | --- | --- | --- | --- |
 | high | Codeigniter - .env File Discovery | http://127.0.0.1:8765/.env | codeigniter-env |
+| high | Generic Env File Disclosure | http://127.0.0.1:8765/.env | generic-env |
 | high | Laravel - Sensitive Information Disclosure | http://127.0.0.1:8765/.env | laravel-env |
 | medium | Git Configuration - Detect | http://127.0.0.1:8765/.git/config | git-config |
 
@@ -80,21 +82,19 @@ Template matches. Confirm each one by hand before reporting it.
 
 | Tool | Status | Detail | Seconds |
 | --- | --- | --- | --- |
-| whois | ok | 1 of 1 lookups returned data | 0.7 |
+| whois | ok | 1 of 1 lookups returned data | 0.6 |
 | subfinder | skipped | no domain targets | 0.0 |
 | assetfinder | skipped | no domain targets | 0.0 |
 | amass | skipped | no domain targets | 0.0 |
 | crtsh | skipped | no domain targets | 0.0 |
 | dnsgen | skipped | no domain targets | 0.0 |
-| dnsx | ok | 0 of 0 names resolve, 0 of 1 IPs have reverse DNS | 0.9 |
-| nmap | ok | 1 open ports on 1 of 1 IPs | 6.3 |
-| httprobe | ok | 1 responding URLs from 2 candidates | 0.0 |
-| httpx | ok | 1 live web services | 2.2 |
-| whatweb | ok | fingerprinted 1 of 1 services | 2.8 |
-| waybackurls | skipped | no domain targets | 0.0 |
+| dnsx | ok | 0 of 0 names resolve, 0 of 1 IPs have reverse DNS | 0.7 |
+| nmap | ok | 1 open ports on 1 of 1 IPs | 6.5 |
+| httpx | ok | 1 live web services from 2 candidates | 6.8 |
+| screenshots | ok | 1 screenshots of 1 services | 0.0 |
+| whatweb | ok | fingerprinted 1 of 1 services | 3.1 |
 | gau | skipped | no domain targets | 0.0 |
 | katana | ok | 1 in-scope URLs | 10.7 |
-| ffuf | ok | 5 paths on 1 hosts (common.txt) | 95.1 |
-| nuclei | ok | 3 findings on 1 services | 45.4 |
-| aquatone | ok | 1 screenshots of 1 services | 2.1 |
+| ffuf | ok | 5 paths on 1 of 1 services (common.txt) | 95.1 |
+| nuclei | ok | 4 findings on 1 services | 446.5 |
 
