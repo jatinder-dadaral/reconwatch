@@ -18,15 +18,20 @@ ACTIVE = ["tlsx", "naabu", "nmap", "httpx", "screenshots", "whatweb", "katana", 
 # amass sends nothing to the target but is slow for the few names it adds, so
 # it only runs in the full profile. alterx also needs puredns and massdns.
 HEAVY = ["amass", "alterx", "ffuf", "arjun", "nuclei"]
-ALL_STAGES = PASSIVE + ACTIVE + HEAVY
-NO_TARGET_TRAFFIC = set(PASSIVE) | {"amass"}   # running only these needs no authorisation prompt
+# github clones the org's own public repositories; it never touches the target
+# and only runs when --github names an organisation, so it sits in every profile.
+GITHUB = ["github"]
+ALL_STAGES = PASSIVE + ACTIVE + HEAVY + GITHUB
+NO_TARGET_TRAFFIC = set(PASSIVE) | {"amass"} | set(GITHUB)   # running only these needs no authorisation prompt
 PROFILES = {
-    "passive": PASSIVE,
-    "default": PASSIVE + ACTIVE,
-    "full": PASSIVE + ACTIVE + HEAVY,
+    "passive": PASSIVE + GITHUB,
+    "default": PASSIVE + ACTIVE + GITHUB,
+    "full": PASSIVE + ACTIVE + HEAVY + GITHUB,
 }
-# "screenshots", "js" and "urlcheck" are done with httpx, "crtsh" is built in.
-EXTERNAL_TOOLS = [t for t in ALL_STAGES if t not in ("crtsh", "screenshots", "js", "urlcheck")] + ["puredns", "massdns"]
+# "screenshots", "js" and "urlcheck" are done with httpx, "crtsh" is built in,
+# and the "github" stage uses git plus a secret scanner, not a tool of its name.
+EXTERNAL_TOOLS = ([t for t in ALL_STAGES if t not in ("crtsh", "screenshots", "js", "urlcheck", "github")]
+                  + ["puredns", "massdns", "git", "trufflehog", "gitleaks"])
 
 
 @dataclass
@@ -61,6 +66,7 @@ class Ctx:
     js: dict = field(default_factory=dict)                   # JavaScript monitoring results
     networks: list[dict] = field(default_factory=list)       # ASNs the target's addresses sit in
     params: dict[str, dict] = field(default_factory=dict)    # url -> parameters arjun found
+    git: dict = field(default_factory=dict)                  # GitHub OSINT results
     baseline: set[str] = field(default_factory=set)          # kinds recorded for the first time: not "new"
     resume: bool = False                                     # continuing an interrupted run in the same folder
     reused: int = 0                                          # commands whose earlier output was kept

@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from reconwatch import active, cli, discovery, export, jsmon, report, runner, scopeimport  # noqa: E402
+from reconwatch import active, cli, discovery, export, gitosint, jsmon, report, runner, scopeimport  # noqa: E402
 from reconwatch.db import DB  # noqa: E402
 from reconwatch.scope import Scope  # noqa: E402
 from reconwatch.targets import Target, load_targets, parse_target  # noqa: E402
@@ -149,9 +149,24 @@ elif name == "nuclei":
         "info": {"name": tid.replace("-", " "), "severity": sev, "tags": "exposure", "description": "<b>desc</b>"}}) + "\n"
     open(arg("-o"), "w").write(rec("low-thing", "low", urls[0]) + rec("git-config", "medium", urls[0] + "/.git/config") * 2
                                + rec("exposed-env", "critical", urls[0] + "/.env") + rec("x", "high", "https://evil.not-the-target.org/"))
+elif name == "git" and "clone" in a:
+    dest = a[-1]
+    os.makedirs(dest, exist_ok=True)
+    open(os.path.join(dest, "app.py"), "w").write(
+        'BUCKET = "https://acme-assets.s3.amazonaws.com/x"\n'
+        'API = "https://api.example.com/v1/users"\n'
+        'EXTERNAL = "https://cdn.not-the-target.org/lib.js"\n'
+        'AWS_KEY = "AKIAZZ99QQ88WW77XX66"\n')
+elif name == "trufflehog":
+    dest = a[1].replace("file://", "")
+    print(json.dumps({"DetectorName": "AWS", "Verified": True, "Raw": "AKIAZZ99QQ88WW77XX66SECRET",
+                      "SourceMetadata": {"Data": {"Git": {"file": "app.py", "line": 4, "repository": "file://" + dest}}}}))
+elif name == "gitleaks":
+    json.dump([{"RuleID": "aws-access-token", "Secret": "AKIAZZ99QQ88WW77XX66", "File": "app.py", "StartLine": 4}],
+              open(arg("--report-path"), "w"))
 '''
 FAKE_NAMES = ["whois", "subfinder", "assetfinder", "amass", "alterx", "puredns", "massdns", "dnsx", "tlsx", "naabu",
-              "nmap", "httpx-toolkit", "whatweb", "gau", "katana", "ffuf", "arjun", "nuclei"]
+              "nmap", "httpx-toolkit", "whatweb", "gau", "katana", "ffuf", "arjun", "nuclei", "git", "trufflehog", "gitleaks"]
 
 
 def fake_whois(server, text, timeout=20):
@@ -371,6 +386,17 @@ class RealOutputTests(unittest.TestCase):
         self.assertEqual((f["severity"], f["name"]), ("medium", "Git Configuration - Detect"))
         self.assertIn("exposure", f["tags"])
         self.assertTrue(f["description"])
+
+    def test_trufflehog(self):
+        (f,) = gitosint.parse_trufflehog(self.fixtures / "trufflehog.jsonl")
+        self.assertEqual((f["detector"], f["file"], f["line"]), ("PrivateKey", "throwaway.pem", 1))
+        self.assertFalse(f["verified"])
+        self.assertNotIn("PRIVATE", f["value"])          # the key material is never carried through
+
+    def test_gitleaks(self):
+        found = gitosint.parse_gitleaks(self.fixtures / "gitleaks.json")
+        self.assertEqual({f["detector"] for f in found}, {"generic-api-key", "aws-access-token"})
+        self.assertTrue(all(f["file"] == "config.py" for f in found))
 
 
 class DBTests(unittest.TestCase):
@@ -826,6 +852,44 @@ class EndToEndTests(unittest.TestCase):
             config.write_text(bad)
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 self._run("-c", str(config))
+
+    def test_github_osint(self):
+        repos = [
+            {"full_name": "acme/web", "clone_url": "https://github.com/acme/web.git",
+             "pushed_at": "2026-02-02T00:00:00Z", "fork": False, "archived": False, "size": 10,
+             "html_url": "https://github.com/acme/web"},
+            {"full_name": "acme/forked", "clone_url": "https://github.com/acme/forked.git",
+             "pushed_at": "2026-03-03T00:00:00Z", "fork": True, "archived": False, "size": 5,
+             "html_url": "https://github.com/acme/forked"},
+        ]
+        args = ("example.com", "-y", "-p", "passive", "--github", "acme")
+        with mock.patch.object(gitosint, "fetch_repos", lambda org, token="": (list(repos), "")):
+            code, output = self._run(*args)
+            self.assertEqual(code, 0, output)
+            run_dir, s = self._latest()
+            g = s["github"]
+            self.assertEqual((g["repos"], g["scanned"]), (2, 1))          # the fork is not cloned
+            self.assertTrue(any(x["verified"] for x in g["secrets"]))
+            self.assertTrue(any(b["name"] == "acme-assets" for b in g["buckets"]))
+            self.assertEqual([u["url"] for u in g["urls"]], ["https://api.example.com/v1/users"])  # third-party dropped
+            # a hostname found in the org's code joins the run through the scope check
+            self.assertIn("api.example.com", [h["name"] for h in s["hosts"]])
+            self.assertNotIn("cdn.not-the-target.org", [h["name"] for h in s["hosts"]])
+            # a verified secret is pushed to the top of the manual-look list
+            self.assertTrue(any("verified live secret" in a["why"] for a in s["attention"]))
+            self.assertIn("## GitHub OSINT", (run_dir / "report.md").read_text())
+            self.assertIn("<h2>GitHub OSINT</h2>", (run_dir / "report.html").read_text())
+            # the clone never leaks the run's temp path into the report
+            self.assertNotIn(str(run_dir), (run_dir / "report.html").read_text())
+            # second run: the baseline means nothing shows as new
+            self.assertEqual(self._run(*args)[0], 0)
+        self.assertEqual(self._latest()[1]["diff"]["total_new"], 0, self._latest()[1]["diff"])
+
+    def test_github_without_an_org_is_skipped(self):
+        code, output = self._run("example.com", "-y", "-p", "passive")
+        self.assertEqual(code, 0, output)
+        self.assertIn("[github] skipped", output)
+        self.assertEqual(self._latest()[1]["github"]["repos"], 0)
 
     def test_wildcard_only_scope_accepts_the_domain_as_a_seed(self):
         scope = Path(self.tmp.name) / "scope.txt"

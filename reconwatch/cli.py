@@ -17,7 +17,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, active, discovery, export, jsmon, report, runner, scopeimport
+from . import __version__, active, discovery, export, gitosint, jsmon, report, runner, scopeimport
 from .context import ALL_STAGES, EXTERNAL_TOOLS, NO_TARGET_TRAFFIC, PROFILES, Ctx
 from .db import DB
 from .runner import say
@@ -89,6 +89,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--nuclei-full-every", type=int, default=0, metavar="DAYS",
                    help="nuclei: scan everything every DAYS days and only new or changed services in between "
                         "(default: 0, scan everything on every run)")
+    p.add_argument("--github", action="append", default=[], metavar="ORG",
+                   help="GitHub organisation or user whose public repos to scan for leaked secrets, buckets and "
+                        "URLs (repeatable; set GITHUB_TOKEN to raise the API rate limit)")
+    p.add_argument("--github-repos", type=int, default=20, metavar="N",
+                   help="github: most repositories to clone and scan per run (default: 20)")
+    p.add_argument("--github-depth", type=int, default=1, metavar="N",
+                   help="github: git clone depth; 0 scans the full history, slower (default: 1)")
+    p.add_argument("--github-timeout", type=int, default=10, metavar="MIN",
+                   help="github: stop each repository's secret scan after MIN minutes (default: 10)")
+    p.add_argument("--github-include-forks", action="store_true", help="github: scan forked repositories too")
     p.add_argument("--js-max", type=int, default=300, metavar="N",
                    help="js: most JavaScript files to fetch per run (default: 300)")
     p.add_argument("--nuclei-timeout", type=int, default=60, metavar="MIN", help="nuclei: stop after MIN minutes")
@@ -356,10 +366,10 @@ def main(argv: list[str] | None = None) -> int:
     if not targets:
         parser.error("no targets found in the input")
     for name in ("rate_limit", "threads", "top_ports", "max_ips", "amass_timeout", "crawl_depth", "ffuf_hosts",
-                 "js_max", "port_rate", "url_probe_max", "arjun_urls"):
+                 "js_max", "port_rate", "url_probe_max", "arjun_urls", "github_repos", "github_timeout"):
         if getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} must be at least 1")
-    for name in ("keep", "nuclei_full_every"):
+    for name in ("keep", "nuclei_full_every", "github_depth"):
         if getattr(args, name) < 0:
             parser.error(f"--{name.replace('_', '-')} cannot be negative")
     if not re.fullmatch(r"(\d{1,5}(-\d{1,5})?(,\d{1,5}(-\d{1,5})?)*)?", args.exclude_ports):
@@ -469,6 +479,7 @@ def _run(args, targets, domains, ips, scope, enabled, label, workspace) -> int:
             ("Ownership", discovery.whois_stage),
             ("Subdomain enumeration", discovery.subdomain_stage),
             ("Permutations", discovery.permute_stage),
+            ("GitHub OSINT", gitosint.github_stage),
             ("DNS resolution", discovery.resolve_stage),
             ("TLS certificates", discovery.tls_stage),
             ("Networks", discovery.network_stage),

@@ -123,6 +123,7 @@ from whatever was collected.
 | Parameters | arjun | Looks for parameters the best live endpoints accept although no collected URL uses them (up to `--arjun-urls` endpoints per run, rotating) |
 | Vulnerability checks | nuclei | Known exposures and misconfigurations on live services; `dos`, `intrusive` and `fuzz` templates excluded, out-of-band checks off. Templates are updated before each scan (`--no-template-update` to skip) |
 | Takeovers | nuclei | The takeover templates run against every name that has a CNAME, including ones that no longer resolve and so have no live URL |
+| GitHub OSINT | git, trufflehog, gitleaks | Scans the programme's own public GitHub repositories (named with `--github ORG`) for leaked secrets, cloud storage buckets and in-scope hostnames. Never touches the target. See below |
 
 URLs are reduced to endpoints (`?id=1` and `?id=2` are one endpoint) and tagged
 by parameter and path names: `idor`, `sqli`, `lfi`, `redirect/ssrf`, `rce`,
@@ -275,6 +276,35 @@ printed, and the fresh copy is written next to it as `.new`: a quick way to
 see that a programme added scope. Private programmes are not in the public
 list.
 
+### GitHub OSINT
+
+Programmes leak their own secrets on GitHub: an API key committed to a public
+repo, an internal hostname in a config file, an S3 bucket in a deploy script.
+Point reconwatch at the organisation's public account and it finds them so they
+can be rotated and reported.
+
+```
+reconwatch example.com --scope scope-example.txt --github example-inc --github example-labs
+```
+
+It lists the org's public repositories through the GitHub API, clones the
+non-fork, non-archived ones (newest first, up to `--github-repos` per run,
+rotating through the rest on later runs), and scans each with
+[trufflehog](https://github.com/trufflesecurity/trufflehog) if installed, else
+[gitleaks](https://github.com/gitleaks/gitleaks), plus a built-in sweep for
+cloud storage buckets (S3, GCS, Azure, DigitalOcean) and hostnames. Hostnames
+that fall inside your scope are added to the run and resolved like any other
+discovery; out-of-scope ones are dropped. Verified live secrets are flagged for
+manual follow-up in the report.
+
+This stage never sends a request to the target — only to GitHub — so it runs
+without the authorisation prompt. Secrets are always shown shortened
+(`first6…last4`), never written in full to the report, JSON or webhook. Set
+`GITHUB_TOKEN` in the environment to raise the API rate limit and let trufflehog
+verify findings; the token is passed only through the inherited environment,
+never on a command line that gets logged. `--github-depth 0` clones full history
+to catch secrets in deleted commits (slower).
+
 ### Main options
 
 | Option | Default | Purpose |
@@ -298,6 +328,11 @@ list.
 | `--no-template-update` | | Scan with the installed nuclei templates as they are |
 | `--nuclei-full-every DAYS` | 0 (every run) | Scan everything every DAYS days, only new or changed services in between |
 | `--js-max N` | 300 | Most JavaScript files fetched per run |
+| `--github ORG` | | GitHub org or user whose public repos to scan for secrets (repeatable) |
+| `--github-repos N` | 20 | Most repositories cloned and scanned per run (rotating) |
+| `--github-depth N` | 1 | Clone depth; `0` for full history (slower, catches secrets in deleted commits) |
+| `--github-timeout MIN` | 10 | Time budget per secret scan |
+| `--github-include-forks` | | Also scan forked repositories (skipped by default) |
 | `--webhook URL` | `$RECONWATCH_WEBHOOK` | Where to post what is new and failed runs (Discord, Slack, Telegram, ntfy) |
 | `--reviewed ITEM`, `--unreviewed ITEM` | | Mark an item as checked, or undo it, and exit |
 | `--keep N` | 0 (everything) | Keep the run folders of the newest N runs |

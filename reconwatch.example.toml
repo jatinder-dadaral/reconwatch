@@ -24,3 +24,8 @@ exclude-ports = "25"
 nuclei-full-every = 7                  # everything weekly, new or changed services daily
 keep = 14                              # raw output of the newest 14 runs
 webhook = "https://discord.com/api/webhooks/..."
+
+# Scan the programme's own public GitHub repos for leaked secrets. Set
+# GITHUB_TOKEN in the environment (not here) to raise the API limit and verify.
+github = ["acme-inc", "acme-labs"]     # orgs or users to scan
+github-repos = 20                      # most repos cloned per run (rotates through the rest)

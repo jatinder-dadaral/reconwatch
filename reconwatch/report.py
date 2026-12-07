@@ -21,9 +21,11 @@ from .targets import hostname_of
 
 SEVERITY_ORDER = ["critical", "high", "medium", "low", "info", "unknown"]
 DIFF_KINDS = [("finding", "nuclei findings"), ("secret", "possible secrets in JavaScript"),
-              ("attention", "things worth a manual look"), ("host", "subdomains"), ("port", "open ports"),
+              ("git_secret", "secrets in GitHub repositories"), ("attention", "things worth a manual look"),
+              ("host", "subdomains"), ("port", "open ports"),
               ("http", "live web services"), ("js_endpoint", "endpoints in JavaScript"),
               ("url", "interesting URLs"), ("param", "hidden parameters (arjun)"), ("path", "paths (ffuf)"),
+              ("repo", "public GitHub repositories"), ("bucket", "cloud storage buckets in code"),
               ("network", "networks the target sits in")]
 
 KEYWORDS = {
@@ -71,6 +73,11 @@ def attention(ctx: Ctx) -> list[dict]:
     for key, p in sorted(ctx.ports.items()):
         if p["port"] in RISKY_PORTS:
             out.append({"item": key, "why": f"{RISKY_PORTS[p['port']]} port is open"})
+    # A secret trufflehog confirmed is live is the strongest lead there is.
+    for sec in ctx.git.get("secrets", []):
+        if sec.get("verified"):
+            out.append({"item": f"{sec['detector']} in {sec['repo']}",
+                        "why": f"verified live secret in a public repo ({sec['value']}): rotate and report"})
     return out
 
 
@@ -177,13 +184,18 @@ def build_summary(ctx: Ctx, meta: dict) -> dict:
                    "findings": len(findings), "js_files": ctx.js.get("files", 0),
                    "secrets": len(ctx.js.get("secrets", [])),
                    "params": sum(len(p["params"]) for p in ctx.params.values()),
-                   "screenshots": len(ctx.screenshots)},
+                   "screenshots": len(ctx.screenshots),
+                   "repos": ctx.git.get("repos", 0), "git_secrets": len(ctx.git.get("secrets", [])),
+                   "buckets": len(ctx.git.get("buckets", []))},
         "diff": diff,
         "history": {"runs": ctx.db.timeline(), "events": ctx.db.events()},
         "findings": findings,
         "attention": worth,
         "js": {"files": ctx.js.get("files", 0), "secrets": ctx.js.get("secrets", []),
                "endpoints": ctx.js.get("endpoints", [])},
+        "github": {"repos": ctx.git.get("repos", 0), "scanned": ctx.git.get("scanned", 0),
+                   "verified": ctx.git.get("verified", 0), "secrets": ctx.git.get("secrets", []),
+                   "buckets": ctx.git.get("buckets", []), "urls": ctx.git.get("urls", [])},
         "params": [{"url": u, **p} for u, p in sorted(ctx.params.items())],
         "networks": ctx.networks,
         "whois": ctx.whois,
@@ -368,6 +380,23 @@ def render_markdown(s: dict) -> str:
         L += [f"- {_md(e)}" for e in s["js"]["endpoints"][:MAX_URLS]] + [""]
         if len(s["js"]["endpoints"]) > MAX_URLS:
             L += [f"{len(s['js']['endpoints']) - MAX_URLS} more in summary.json.", ""]
+    g = s["github"]
+    if g["repos"]:
+        L += ["## GitHub OSINT", "",
+              f"{g['repos']} public repositories, {g['scanned']} scanned: {len(g['secrets'])} possible secrets "
+              f"({g['verified']} verified), {len(g['buckets'])} buckets, {len(g['urls'])} in-scope URLs.", ""]
+        if g["secrets"]:
+            L += ["Secrets are shown shortened. Verify, then rotate and report before anything else.", ""]
+            L += _md_table(["Detector", "Value", "Verified", "Where"],
+                           [[x["detector"], x["value"], "yes" if x["verified"] else "",
+                             f"{x['repo']}:{x['file']}" if x.get("file") else x["repo"]] for x in g["secrets"]])
+        if g["buckets"]:
+            L += ["Cloud storage buckets referenced in code (check each for public access):", ""]
+            L += _md_table(["Bucket", "Kind", "Repo", "File"],
+                           [[b["name"], b["kind"], b["repo"], b["file"]] for b in g["buckets"]])
+        if g["urls"]:
+            L += ["In-scope URLs found in code:", ""]
+            L += [f"- {_md(u['url'])} ({_md(u['repo'])})" for u in g["urls"][:MAX_URLS]] + [""]
     if s["params"]:
         L += ["## Hidden parameters (arjun)", "",
               "Parameters these endpoints react to although no collected URL uses them.", ""]
@@ -659,6 +688,24 @@ def render_html(s: dict) -> str:
         if s["js"]["endpoints"]:
             P.append(f"<details><summary>{len(s['js']['endpoints'])} endpoints</summary>" + _table(
                 ["Endpoint"], [[_e(e)] for e in s["js"]["endpoints"][:MAX_URLS]]) + "</details>")
+    g = s["github"]
+    if g["repos"]:
+        P.append(f'<h2>GitHub OSINT</h2><p class="note">{_e(g["repos"])} public repositories, {_e(g["scanned"])} '
+                 f'scanned: {len(g["secrets"])} possible secrets ({_e(g["verified"])} verified), '
+                 f'{len(g["buckets"])} buckets, {len(g["urls"])} in-scope URLs.</p>')
+        if g["secrets"]:
+            P.append('<p class="note">Secrets are shown shortened. Verify, then rotate and report before anything '
+                     "else.</p>" + _table(["Detector", "Value", "Verified", "Where"], [
+                         [_e(x["detector"]), _e(x["value"]),
+                          '<span class="sev high">verified</span>' if x["verified"] else "",
+                          _link(x["link"]) if x.get("link") else _e(f"{x['repo']}:{x['file']}")] for x in g["secrets"]]))
+        if g["buckets"]:
+            P.append('<p class="note">Cloud storage buckets referenced in code; check each for public access.</p>'
+                     + _table(["Bucket", "Kind", "Repo", "File"], [
+                         [_e(b["name"]), _e(b["kind"]), _e(b["repo"]), _e(b["file"])] for b in g["buckets"]]))
+        if g["urls"]:
+            P.append(f"<details><summary>{len(g['urls'])} in-scope URLs found in code</summary>" + _table(
+                ["URL", "Repo"], [[_link(u["url"]), _e(u["repo"])] for u in g["urls"][:MAX_URLS]]) + "</details>")
     if s["params"]:
         P.append('<h2>Hidden parameters (arjun)</h2><p class="note">Parameters these endpoints react to although '
                  "no collected URL uses them.</p>" + _table(["URL", "Parameters", "Hints"], [

@@ -43,6 +43,9 @@ INSTALL_HINTS = {
     "whatweb": "sudo apt install whatweb",
     "katana": "sudo apt install katana",
     "nuclei": "sudo apt install nuclei",
+    "git": "sudo apt install git   (needed for --github)",
+    "trufflehog": "sudo apt install trufflehog   (or see trufflesecurity/trufflehog; for --github)",
+    "gitleaks": "sudo apt install gitleaks   (alternative secret scanner for --github)",
 }
 
 
@@ -123,7 +126,7 @@ def _stop(proc: subprocess.Popen) -> None:
 
 def run(cmd: list[str], log_path: Path, *, stdin_file: Path | None = None,
         stdout_file: Path | None = None, timeout: float | None = None,
-        heartbeat: float = 60.0, quiet: bool = False) -> RunResult:
+        heartbeat: float = 60.0, quiet: bool = False, env: dict | None = None) -> RunResult:
     """Run one tool. stderr goes to the pipeline log, stdout to `stdout_file`
     (or nowhere). The tool is stopped on timeout or when STOP is set.
     `quiet` drops stderr, for tools that draw progress bars on it."""
@@ -139,6 +142,7 @@ def run(cmd: list[str], log_path: Path, *, stdin_file: Path | None = None,
                 # then stops the tool cleanly through STOP.
                 proc = subprocess.Popen(cmd, stdin=stdin, stdout=stdout,
                                         stderr=subprocess.DEVNULL if quiet else log,
+                                        env={**os.environ, **env} if env else None,
                                         start_new_session=True)
             except OSError as exc:
                 log.write(f"failed to start: {exc}\n".encode())
