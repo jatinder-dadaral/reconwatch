@@ -1,0 +1,26 @@
+# Options for one programme, so the cron line stays short and the webhook URL
+# stays out of the crontab:
+#
+#   python3 -m reconwatch -c acme.toml
+#
+# Keys are the long option names (see `python3 -m reconwatch -h`) plus
+# `targets`. Anything given on the command line wins over this file. Paths are
+# relative to this file. Needs Python 3.11 or newer.
+#
+# The file holds the webhook URL, which works like a password: chmod 600 it and
+# keep it out of git.
+
+targets = ["example.com"]
+name = "acme"                          # workspace name
+output = "data"
+scope = "scope.example.txt"
+authorized = true                      # you confirm the targets are yours to test
+
+profile = "full"
+header = ["X-Bug-Bounty: your-handle"]
+rate-limit = 20
+exclude-ports = "25"
+
+nuclei-full-every = 7                  # everything weekly, new or changed services daily
+keep = 14                              # raw output of the newest 14 runs
+webhook = "https://discord.com/api/webhooks/..."

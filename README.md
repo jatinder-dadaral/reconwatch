@@ -85,8 +85,11 @@ Run the same command again later and the report opens with "New since last
 run" (see [What a later run reports](#what-a-later-run-reports)). For daily monitoring, add a cron entry and a webhook (Discord, Slack, Telegram or ntfy):
 
 ```cron
-0 6 * * * cd /path/to/reconwatch && RECONWATCH_WEBHOOK=https://discord.com/api/webhooks/... python3 -m reconwatch example.com -y --scope scope.txt >> cron.log 2>&1
+0 6 * * * cd /path/to/reconwatch && python3 -m reconwatch -c acme.toml >> cron.log 2>&1
 ```
+
+`acme.toml` holds the targets, scope, header and webhook for that programme
+(see [Running it unattended](#running-it-unattended)).
 
 Press Ctrl-C during a run to stop the current tool; the report is still written
 from whatever was collected.
@@ -200,6 +203,47 @@ The message leads with new nuclei findings, worst severity first. A run that
 is interrupted or has a failing stage sends an alert too, so a broken cron job
 does not look like a quiet day.
 
+### Running it unattended
+
+**One file per programme.** `-c FILE` reads options from a TOML file: the long
+option names plus `targets`. The command line wins over the file, and paths in
+the file are relative to it. [`reconwatch.example.toml`](reconwatch.example.toml)
+is a starting point. It needs Python 3.11 or newer; everything else runs on 3.10.
+
+```toml
+targets = ["example.com"]
+scope = "scope.txt"
+authorized = true
+profile = "full"
+header = ["X-Bug-Bounty: your-handle"]
+nuclei-full-every = 7
+keep = 14
+webhook = "https://discord.com/api/webhooks/..."
+```
+
+The webhook URL works like a password: `chmod 600` the file and keep it out of git.
+
+**No overlapping runs.** A run locks its workspace. If the previous run is
+still going when cron starts the next, the new one prints a line and exits with
+code 75 instead of mixing two runs in one database. The lock belongs to the
+process, so a run that crashed or was killed never blocks the next.
+
+**Retention.** `--keep N` deletes the run folders older than the newest N once
+a run has finished. The database is untouched, so "new since last run", first
+seen dates and the history keep working; only the old raw output and reports go.
+
+**Resume.** `--resume` continues the last run if it was stopped with Ctrl-C or
+killed (power loss, reboot): same folder, same run number. Each tool command
+that had finished is skipped and its output read again, as long as its
+arguments and input files are unchanged; the rest runs. If the last run had
+finished, a new one starts as usual.
+
+**nuclei cadence.** nuclei is the slowest stage by far. With
+`--nuclei-full-every 7` it scans every live service once a week, and on the
+runs in between only the services that are new or changed in that run. Findings
+from the last scans stay in the report for services that are still up, and the
+takeover check on CNAMEs still runs every time.
+
 ### New assets first
 
 The port scan, ffuf, arjun, the JavaScript fetch and the liveness check are
@@ -236,6 +280,7 @@ list.
 | Option | Default | Purpose |
 | --- | --- | --- |
 | `-l FILE` | | Targets from a file, one per line |
+| `-c FILE` | | Options for one programme from a TOML file |
 | `-n NAME` | first target | Workspace name; runs with the same name are compared |
 | `-p PROFILE` | `default` | `passive`, `default` or `full` |
 | `--skip`, `--only` | | Choose stages by name |
@@ -251,9 +296,12 @@ list.
 | `--wordlist FILE`, `--ffuf-hosts N` | common.txt, 10 | ffuf input and breadth |
 | `--nuclei-severity LIST`, `--nuclei-templates PATH` | low to critical, all | nuclei selection |
 | `--no-template-update` | | Scan with the installed nuclei templates as they are |
+| `--nuclei-full-every DAYS` | 0 (every run) | Scan everything every DAYS days, only new or changed services in between |
 | `--js-max N` | 300 | Most JavaScript files fetched per run |
 | `--webhook URL` | `$RECONWATCH_WEBHOOK` | Where to post what is new and failed runs (Discord, Slack, Telegram, ntfy) |
 | `--reviewed ITEM`, `--unreviewed ITEM` | | Mark an item as checked, or undo it, and exit |
+| `--keep N` | 0 (everything) | Keep the run folders of the newest N runs |
+| `--resume` | | Continue the last run if it was interrupted |
 
 `python3 -m reconwatch -h` lists the rest.
 
@@ -268,6 +316,7 @@ data/<workspace>/
     export/                    burp_scope.json and CSV tables
     summary.json               everything in machine-readable form
     pipeline.log               exact commands run and each tool's stderr
+    run.json  commands.jsonl   how the run ended and which commands finished (used by --resume)
     hosts_all.txt  hosts_resolved.txt  live_urls.txt  urls_all.txt
     subdomains/ whois/ urls/ ffuf/ httpx_store/ js_store/ nmap.xml httpx.jsonl nuclei.jsonl ...   raw tool output
 ```
@@ -283,7 +332,7 @@ python3 -m reconwatch 127.0.0.1:8765 -y -p full       # terminal 2
 
 | File | Responsibility |
 | --- | --- |
-| `reconwatch/cli.py` | Arguments, authorisation prompt, stage order, webhook |
+| `reconwatch/cli.py` | Arguments and config file, authorisation prompt, workspace lock, stage order, resume, retention, webhook |
 | `reconwatch/targets.py` | Parsing domains, IPs, CIDRs, URLs |
 | `reconwatch/scope.py` | Include and exclude rules for names and networks |
 | `reconwatch/runner.py` | Finding tools, running them without a shell, timeouts, Ctrl-C |
@@ -316,6 +365,10 @@ Design decisions worth being able to explain:
   default and unanswered names are re-checked.
 - **Partial results survive.** Half-written JSON and truncated nmap XML are
   parsed as far as they go, and an interrupted run still produces a report.
+- **Resume is a journal of commands, not of stages.** Every tool command that
+  exits cleanly is written down with a digest of its input files. A resumed run
+  walks the same stages and skips a command only if both still match, so
+  anything downstream of a change is run again without special cases.
 
 ## Tests
 
@@ -323,7 +376,11 @@ Design decisions worth being able to explain:
 python3 -m unittest discover -s tests -v
 ```
 
-The suite uses fake versions of every tool, so it needs no network.
+The end-to-end tests use fake versions of every tool, so the suite needs no
+network. The parsers are also tested against output the real tools wrote while
+scanning the lab (`tests/fixtures/`), which is what catches a tool changing
+its format. CI runs the suite on Python 3.10, 3.12 and 3.13 and lints with
+[ruff](https://docs.astral.sh/ruff/) (`ruff check .`, settings in `pyproject.toml`).
 
 ## Known limits
 
@@ -349,6 +406,10 @@ The suite uses fake versions of every tool, so it needs no network.
   quoted paths. It does not unpack source maps or follow dynamic imports, and
   a bundle whose file name changes on every deploy shows up through its new
   endpoints, not as a "changed file".
+- `--keep` deletes whole run folders, old reports and screenshots included.
+  `--resume` only continues the newest run, and with different options it
+  simply runs more of the tools again. Between full nuclei scans a finding that
+  was fixed stays listed until the next full scan.
 - The report is a static file: sorting and filtering work in the page, but
   marking something as reviewed is a command, and shows from the next run.
   History starts with the first run made by a version that records events.

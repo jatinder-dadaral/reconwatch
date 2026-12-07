@@ -15,6 +15,7 @@ import re
 import secrets
 import time
 import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
@@ -44,7 +45,8 @@ def parse_nmap_xml(path: Path) -> dict[str, dict]:
                 if addr is None or state is None or state.get("state") != "open":
                     continue
                 svc = p.find("service")
-                get = (lambda k: svc.get(k, "")) if svc is not None else (lambda k: "")
+                info = svc.attrib if svc is not None else {}
+                get = lambda k, info=info: info.get(k, "")     # noqa: E731
                 ports[f"{addr}:{p.get('portid')}/{p.get('protocol')}"] = {
                     "ip": addr, "port": int(p.get("portid")), "proto": p.get("protocol"),
                     "service": get("name"), "product": get("product"),
@@ -93,7 +95,7 @@ def nmap_stage(ctx: Ctx) -> None:
     # Over the cap, addresses never scanned go first (those of names that are
     # new in this run ahead of the rest), then the others, oldest scan first:
     # new assets are always covered and everything else rotates.
-    scanned = ctx.db.last_runs("nmap_scanned")
+    scanned = ctx.db.last_runs("nmap_scanned", ctx.run_id)
     new_ips = {ip for name, _ in ctx.db.new(ctx.run_id, "host") for ip in ctx.hosts.get(name, {}).get("ips", [])}
     targets.sort(key=lambda ip: (scanned.get(ip, 0), ip not in new_ips))
     fresh = sum(1 for ip in targets[: ctx.opts.max_ips] if ip not in scanned)
@@ -484,13 +486,13 @@ def urlcheck_stage(ctx: Ctx) -> None:
         return
     # Capped: endpoints never checked first, best lead first, then the ones
     # checked longest ago.
-    checked = ctx.db.last_runs("url_checked")
+    checked = ctx.db.last_runs("url_checked", ctx.run_id)
     shapes.sort(key=lambda s: (checked.get(s, 0), min(tag_rank.get(t, 99) for t in ctx.urls[s]["tags"]), s))
     over = max(0, len(shapes) - ctx.opts.url_probe_max)
     shapes = shapes[: ctx.opts.url_probe_max]
     # One made-up path per host shows whether it answers 200 to anything, in
     # which case a 200 from that host proves nothing.
-    token = secrets.token_hex(8)
+    token = ctx.keep("canary", secrets.token_hex(8))
     canaries = {f"{urlsplit(s).scheme}://{urlsplit(s).netloc}/{token}": urlsplit(s).netloc for s in shapes}
     out = ctx.outdir / "urlcheck.jsonl"
     res = ctx.run([binary, "-l", str(write_lines(ctx.outdir / "urlcheck.txt", [*canaries, *shapes])),
@@ -552,7 +554,7 @@ def arjun_stage(ctx: Ctx) -> None:
     binary = ctx.tool("arjun")
     if not binary:
         return
-    tested = ctx.db.last_runs("arjun_done")
+    tested = ctx.db.last_runs("arjun_done", ctx.run_id)
     chosen = sorted(ranked, key=lambda b: (tested.get(b, 0), ranked[b], b))[: ctx.opts.arjun_urls]
     out = ctx.outdir / "arjun.json"
     cmd = [binary, "-i", str(write_lines(ctx.outdir / "arjun_urls.txt", chosen)), "-oJ", str(out), "-m", "GET",
@@ -605,7 +607,7 @@ def ffuf_stage(ctx: Ctx) -> None:
     # through everything instead of hitting the same hosts every run. Ties go
     # to the most promising status.
     order = {200: 0, 403: 1, 401: 2}
-    fuzzed = ctx.db.last_runs("ffuf_fuzzed")
+    fuzzed = ctx.db.last_runs("ffuf_fuzzed", ctx.run_id)
     first_seen = ctx.db.first_runs("http")
     hosts = sorted(ctx.live, key=lambda h: (fuzzed.get(h["url"], 0), -first_seen.get(h["url"], 0),
                                             order.get(h["status"], 3), h["url"]))
@@ -687,15 +689,48 @@ def nuclei_stage(ctx: Ctx) -> None:
                    "templates are up to date" if res.status == "ok"
                    else f"update {res.status}; scanning with the installed templates", res.seconds)
     if ctx.live and not ctx.stopped:
-        out = ctx.outdir / "nuclei.jsonl"
-        cmd = [binary, "-l", str(ctx.outdir / "live_urls.txt"), "-o", str(out), *common,
-               "-severity", opts.nuclei_severity, "-exclude-tags", "dos,intrusive,fuzz"]
-        if opts.nuclei_templates:
-            cmd += ["-templates", opts.nuclei_templates]
-        res = ctx.run(cmd, timeout=opts.nuclei_timeout * 60)
-        # Templates can follow redirects; keep only matches on in-scope hosts.
-        ctx.findings = {k: f for k, f in parse_nuclei(out).items() if ctx.scope.allows(f["matched_at"])}
-        ctx.record("nuclei", res.status, f"{len(ctx.findings)} findings on {len(ctx.live)} services", res.seconds)
+        # With --nuclei-full-every N, everything is scanned every N days and
+        # only services that are new or changed on the runs in between.
+        scan = [h["url"] for h in ctx.live]
+        last = ctx.db.data("_meta").get("nuclei_full", {})
+        now = datetime.now().astimezone()
+        kept: dict[str, dict] = {}
+        note = ""
+        if opts.nuclei_full_every and last.get("at") and last.get("run") != ctx.run_id:
+            age = now - datetime.fromisoformat(last["at"])
+            # An hour of slack, so a weekly job that starts a little early still counts.
+            if age < timedelta(days=opts.nuclei_full_every) - timedelta(hours=1):
+                fresh = ({k for k, _ in ctx.db.new(ctx.run_id, "http")}
+                         | {k for k, _, _ in ctx.db.changed(ctx.run_id, "http")})
+                scan = [u for u in scan if u in fresh]
+                # Findings of the last scans stay in the report for services
+                # that are still up and were not looked at again this time.
+                rescanned = {urlsplit(u).netloc.lower() for u in scan}
+                seen_in = ctx.db.last_runs("finding")
+                for key, f in ctx.db.data("finding").items():
+                    loc = urlsplit(f.get("matched_at", "")).netloc.lower()
+                    if seen_in[key] >= last["run"] and loc in _live_netlocs(ctx) - rescanned:
+                        kept[key] = f
+                left = max(1, (timedelta(days=opts.nuclei_full_every) - age).days)
+                note = (f" that are new or changed, {len(kept)} earlier findings kept "
+                        f"(full scan in about {left} day{'' if left == 1 else 's'})")
+        if scan:
+            out = ctx.outdir / "nuclei.jsonl"
+            cmd = [binary, "-l", str(write_lines(ctx.outdir / "nuclei_targets.txt", scan)), "-o", str(out), *common,
+                   "-severity", opts.nuclei_severity, "-exclude-tags", "dos,intrusive,fuzz"]
+            if opts.nuclei_templates:
+                cmd += ["-templates", opts.nuclei_templates]
+            res = ctx.run(cmd, timeout=opts.nuclei_timeout * 60)
+            # Templates can follow redirects; keep only matches on in-scope hosts.
+            ctx.findings = {k: f for k, f in parse_nuclei(out).items() if ctx.scope.allows(f["matched_at"])}
+            ctx.record("nuclei", res.status, f"{len(ctx.findings)} findings on {len(scan)} services" + note,
+                       res.seconds)
+            if res.status == "ok" and not note:
+                ctx.db.upsert(ctx.run_id, "_meta", {"nuclei_full": {"at": now.isoformat(timespec="seconds"),
+                                                                    "run": ctx.run_id}})
+        else:
+            ctx.record("nuclei", "skipped", "no services" + note)
+        ctx.findings = {**kept, **ctx.findings}
     if cnames and not ctx.stopped:
         out = ctx.outdir / "nuclei_takeover.jsonl"
         res = ctx.run([binary, "-l", str(write_lines(ctx.outdir / "takeover_hosts.txt", cnames)), "-o", str(out),

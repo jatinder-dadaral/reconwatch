@@ -17,3 +17,13 @@ packages = ["reconwatch"]
 
 [tool.setuptools.package-data]
 reconwatch = ["resolvers.txt"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+# Errors, undefined or unused names, likely bugs, import order and outdated syntax.
+select = ["E", "F", "W", "B", "I", "UP"]
+# Line length is left to judgement: the report templates read better unwrapped.
+ignore = ["E501"]

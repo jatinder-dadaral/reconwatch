@@ -101,9 +101,13 @@ class DB:
         """Record that `name` completed in this run. Returns the last earlier
         run that completed it, or 0 if this is the first: the baseline that
         "gone" and first-time diffs are measured against."""
-        row = self.conn.execute("SELECT last_run FROM assets WHERE kind = '_done' AND key = ?", (name,)).fetchone()
-        self.upsert(run_id, "_done", {name: {}})
-        return row[0] if row else 0
+        row = self.conn.execute("SELECT last_run, data FROM assets WHERE kind = '_done' AND key = ?",
+                                (name,)).fetchone()
+        if row and row[0] == run_id:       # a resumed run completing the stage again
+            return json.loads(row[1]).get("since", 0)
+        since = row[0] if row else 0
+        self.upsert(run_id, "_done", {name: {"since": since}})
+        return since
 
     def not_seen(self, run_id: int, kind: str, since: int) -> list[tuple[str, dict, int]]:
         """Assets seen in run `since` or later but not in this run: (key, data, last_run)."""
@@ -111,10 +115,17 @@ class DB:
                                  "AND last_run >= ? ORDER BY key", (kind, run_id, since)).fetchall()
         return [(k, json.loads(d), last) for k, d, last in rows]
 
-    def last_runs(self, kind: str) -> dict[str, int]:
+    def last_runs(self, kind: str, before: int = 0) -> dict[str, int]:
         """key -> the last run that recorded it. Used to order capped stages so
-        that what was never covered goes first and the rest rotates."""
-        return dict(self.conn.execute("SELECT key, last_run FROM assets WHERE kind = ?", (kind,)).fetchall())
+        that what was never covered goes first and the rest rotates. `before`
+        leaves out what run `before` itself recorded, so a resumed run makes
+        the same choices as its first attempt."""
+        return dict(self.conn.execute("SELECT key, last_run FROM assets WHERE kind = ? AND (? = 0 OR last_run < ?)",
+                                      (kind, before, before)).fetchall())
+
+    def run_info(self, run_id: int) -> dict | None:
+        row = self.conn.execute("SELECT started, targets, profile FROM runs WHERE id = ?", (run_id,)).fetchone()
+        return {"started": row[0], "targets": json.loads(row[1]), "profile": row[2]} if row else None
 
     def data(self, kind: str) -> dict[str, dict]:
         """key -> stored data for every asset of a kind."""

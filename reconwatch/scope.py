@@ -62,7 +62,7 @@ class Scope:
         self.excludes = _Rules(excludes or [])
 
     @classmethod
-    def for_targets(cls, targets: list[Target], excludes: list[str] | None = None) -> "Scope":
+    def for_targets(cls, targets: list[Target], excludes: list[str] | None = None) -> Scope:
         """Default scope: each domain with its subdomains, and each IP given."""
         inc: list[str] = []
         for t in targets:
@@ -72,7 +72,7 @@ class Scope:
         return cls(inc, excludes)
 
     @classmethod
-    def from_file(cls, path: str | Path, extra_excludes: list[str] | None = None) -> "Scope":
+    def from_file(cls, path: str | Path, extra_excludes: list[str] | None = None) -> Scope:
         includes, excludes = [], list(extra_excludes or [])
         for raw in Path(path).read_text().splitlines():
             line = raw.split("#", 1)[0].strip()

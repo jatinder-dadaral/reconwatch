@@ -212,7 +212,8 @@ class ScopeTests(unittest.TestCase):
 
 class ParserTests(unittest.TestCase):
     def test_auth_tag_needs_a_whole_word(self):
-        tags = lambda path: active.classify_url("https://a.example.com" + path)[1]
+        def tags(path):
+            return active.classify_url("https://a.example.com" + path)[1]
         for path in ("/login", "/account/sign-in.php", "/oauth2/authorize", "/sso/start", "/password-reset", "/auth/"):
             self.assertIn("auth", tags(path), path)
         for path in ("/job/Sales-Associate", "/presets", "/author/bob", "/blog/unforgotten"):
@@ -295,15 +296,15 @@ class ParserTests(unittest.TestCase):
                          {"asset_identifier": "Everything except legacy.example.org", "asset_type": "OTHER"}],
             "out_of_scope": [{"asset_identifier": "Acquisitions such as old.example.com", "asset_type": "OTHER"}]}}
         prose_lines = scopeimport.build("hackerone", prose)[0]
-        self.assertEqual([l.split("#")[0].strip() for l in prose_lines if l and not l.startswith("#")],
+        self.assertEqual([ln.split("#")[0].strip() for ln in prose_lines if ln and not ln.startswith("#")],
                          ["*.example.com", "!old.example.com"])
         self.assertIn("#   [other] Everything except legacy.example.org", prose_lines)
         lines, stats = scopeimport.build("hackerone", h1)
-        rules = [l.split("#")[0].strip() for l in lines if l and not l.startswith("#")]
+        rules = [ln.split("#")[0].strip() for ln in lines if ln and not ln.startswith("#")]
         # a path-only entry is never widened to its whole host, but it does exclude the whole host
         self.assertEqual(rules, ["*.example.com", "a.example.org", "b.example.org", "!blog.example.com"])
         self.assertEqual((stats["rules"], stats["excluded"], stats["unsupported"], stats["roots"]), (3, 1, 2, ["example.com"]))
-        self.assertTrue(any("com.example.app" in l and l.startswith("#") for l in lines))
+        self.assertTrue(any("com.example.app" in ln and ln.startswith("#") for ln in lines))
         bc = {"name": "Ex", "url": "https://bugcrowd.com/engagements/ex-mbb", "targets": {"in_scope": [
             {"type": "website", "target": "Main site", "uri": "https://www.example.com"},
             {"type": "android", "target": "App", "uri": ""}], "out_of_scope": []}}
@@ -327,6 +328,49 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(scopeimport.run("gitlab:x", said.append), 2)
             finally:
                 os.chdir(cwd)
+
+
+class RealOutputTests(unittest.TestCase):
+    """The parsers against output the real tools wrote while scanning the lab
+    (tests/fixtures), so a change in a tool's format shows up here and not as
+    an empty report."""
+    fixtures = Path(__file__).parent / "fixtures"
+
+    def test_nmap(self):
+        ports = active.parse_nmap_xml(self.fixtures / "nmap.xml")
+        self.assertEqual(ports, {"127.0.0.1:5432/tcp": {
+            "ip": "127.0.0.1", "port": 5432, "proto": "tcp", "service": "postgresql",
+            "product": "PostgreSQL DB", "version": "", "tunnel": ""}})
+
+    def test_nmap_cut_short_keeps_finished_hosts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = (self.fixtures / "nmap.xml").read_text()
+            cut = Path(tmp) / "nmap.xml"
+            cut.write_text(text[: text.index("</host>") + len("</host>")] + "\n<host><address addr=")
+            self.assertEqual(list(active.parse_nmap_xml(cut)), ["127.0.0.1:5432/tcp"])
+
+    def test_httpx(self):
+        (h,) = active.parse_httpx(self.fixtures / "httpx.jsonl")
+        self.assertEqual((h["url"], h["status"], h["title"]), ("http://127.0.0.1:8765", 200, "Staging Admin Login"))
+        self.assertEqual(h["webserver"], "SimpleHTTP/0.6 Python/3.14.8")
+        self.assertEqual(h["tech"], ["Python:3.14.8", "SimpleHTTP:0.6"])
+        self.assertEqual(h["ip"], "127.0.0.1")
+        self.assertTrue(h["shot"].startswith("127.0.0.1_8765/") and h["shot"].endswith(".png"))
+
+    def test_whatweb(self):
+        self.assertEqual(active.parse_whatweb(self.fixtures / "whatweb.json"), {
+            "http://127.0.0.1:8765": ["HTTPServer[SimpleHTTP/0.6 Python/3.14.8]", "PasswordField[pass]",
+                                      "Python[3.14.8]"]})
+
+    def test_nuclei(self):
+        found = active.parse_nuclei(self.fixtures / "nuclei.jsonl")
+        self.assertEqual(sorted(found), [
+            "codeigniter-env @ http://127.0.0.1:8765/.env", "generic-env @ http://127.0.0.1:8765/.env",
+            "git-config @ http://127.0.0.1:8765/.git/config", "laravel-env @ http://127.0.0.1:8765/.env"])
+        f = found["git-config @ http://127.0.0.1:8765/.git/config"]
+        self.assertEqual((f["severity"], f["name"]), ("medium", "Git Configuration - Detect"))
+        self.assertIn("exposure", f["tags"])
+        self.assertTrue(f["description"])
 
 
 class DBTests(unittest.TestCase):
@@ -561,7 +605,7 @@ class EndToEndTests(unittest.TestCase):
     def test_changes_and_disappearances_are_reported(self):
         self.assertEqual(self._run("example.com", "-y")[0], 0)
         self.assertEqual(self._run("example.com", "-y")[0], 0)
-        self.assertEqual(self._latest()[1]["diff"]["total_new"], 0)
+        self.assertEqual(self._latest()[1]["diff"]["total_new"], 0, self._latest()[1]["diff"])
         with mock.patch.dict(os.environ, {"FAKE_CHANGE": "1"}):
             code, output = self._run("example.com", "-y")
         run_dir, s = self._latest()
@@ -646,7 +690,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertNotIn("dev.example.com", {h["name"] for h in s["hosts"]})
         # screenshots come from the one httpx pass, not from a second tool
         log = (run_dir / "pipeline.log").read_text()
-        self.assertEqual(len([l for l in log.splitlines() if "/httpx-toolkit " in l and "probe_candidates" in l]), 1)
+        self.assertEqual(len([ln for ln in log.splitlines() if "/httpx-toolkit " in ln and "probe_candidates" in ln]), 1)
         self.assertIn(" -screenshot ", log)
         self.assertEqual(s["counts"]["screenshots"], s["counts"]["live"])
 
@@ -668,6 +712,120 @@ class EndToEndTests(unittest.TestCase):
         self.assertFalse(set(third) & set(first + second))
         self.assertEqual((self._latest()[0] / "nmap_targets.txt").read_text().split(), ["10.0.0.6"])
         self.assertIn("fuzzed for the first time", output)
+
+    def test_two_runs_cannot_share_a_workspace(self):
+        held = cli.lock_workspace(self.out / "example.com")
+        self.assertIsNotNone(held)
+        code, output = self._run("example.com", "-y")
+        self.assertEqual(code, 75)
+        self.assertIn("Another reconwatch run", output)
+        self.assertFalse((self.out / "example.com" / "runs").exists())
+        held.close()
+        self.assertEqual(self._run("example.com", "-y")[0], 0)
+
+    def test_keep_deletes_older_run_folders(self):
+        for _ in range(3):
+            code, output = self._run("example.com", "-y", "-p", "passive", "--keep", "2")
+        runs = sorted(p.name for p in (self.out / "example.com" / "runs").iterdir())
+        self.assertEqual(len(runs), 2)
+        self.assertIn("deleted 1 older run folder", output)
+        run_dir, s = self._latest()
+        self.assertEqual(run_dir.name, runs[-1])
+        self.assertEqual(len(s["history"]["runs"]), 3)          # the history is in the database
+
+    def test_resume_continues_an_interrupted_run(self):
+        args = ("example.com", "-y", "-p", "full", "--ffuf-hosts", "50")
+
+        def ctrl_c(ctx):
+            runner.STOP.set()
+
+        with mock.patch.object(active, "ffuf_stage", ctrl_c):
+            code, _ = self._run(*args)
+        self.assertEqual(code, 130)
+        run_dir, s = self._latest()
+        self.assertTrue(s["interrupted"])
+        self.assertEqual(s["findings"], [])
+        state = json.loads((run_dir / "run.json").read_text())
+        self.assertEqual(state["status"], "interrupted")
+
+        code, output = self._run(*args, "--resume")
+        self.assertEqual(code, 0, output)
+        self.assertIn("resuming: run #1", output)
+        resumed_dir, s = self._latest()
+        self.assertEqual(resumed_dir, run_dir)
+        self.assertEqual((s["run_id"], s["interrupted"]), (1, False))
+        self.assertTrue(s["diff"]["first_run"])
+        self.assertTrue(s["findings"] and s["paths"])
+        # every tool command ran exactly once across the two attempts: what had
+        # finished was reused, what the interruption cut off ran now
+        ran = self._logged(r"(?m)^\$ (.+)$")
+        self.assertEqual(len(ran), len(set(ran)))
+        self.assertEqual(len(ran), len((run_dir / "commands.jsonl").read_text().splitlines()))
+        self.assertTrue(self._logged(r"(?m)^# reused the finished output of: \S*/naabu "))
+        self.assertTrue(self._logged(r"(?m)^\$ \S*/ffuf "))
+        self.assertIn("kept the output of", output)
+        self.assertEqual(json.loads((run_dir / "run.json").read_text())["status"], "complete")
+        # a finished run is not resumed: a new one starts
+        code, output = self._run(*args, "--resume")
+        self.assertIn("Nothing to resume", output)
+        self.assertEqual(self._latest()[1]["run_id"], 2)
+        self.assertEqual(self._latest()[1]["diff"]["total_new"], 0, self._latest()[1]["diff"])
+
+    def test_nuclei_scans_everything_only_every_n_days(self):
+        args = ("example.com", "-y", "-p", "full", "--nuclei-full-every", "7")
+        self.assertEqual(self._run(*args)[0], 0)
+        run_dir, s = self._latest()
+        everything = (run_dir / "nuclei_targets.txt").read_text().split()
+        self.assertEqual(everything, (run_dir / "live_urls.txt").read_text().split())
+        earlier = {f["template"] + " @ " + f["matched_at"] for f in s["findings"]}
+
+        with mock.patch.dict(os.environ, {"FAKE_EXTRA": "1"}):
+            code, output = self._run(*args)
+        run_dir, s = self._latest()
+        scanned = (run_dir / "nuclei_targets.txt").read_text().split()
+        self.assertTrue(scanned and all("new.example.com" in u for u in scanned), scanned)
+        self.assertIn("earlier findings kept", output)
+        now = {f["template"] + " @ " + f["matched_at"] for f in s["findings"]}
+        self.assertTrue(earlier < now)                           # nothing known was dropped
+        self.assertTrue(all("new.example.com" in str(f) for f in s["diff"]["new"].get("finding", [])))
+
+        # no new services: nothing to scan, the findings stay
+        code, output = self._run(*args)
+        self.assertIn("[nuclei] skipped", output)
+        self.assertEqual(earlier, {f["template"] + " @ " + f["matched_at"] for f in self._latest()[1]["findings"]})
+
+        # a week later everything is scanned again
+        db = DB(self.out / "example.com" / "recon.db")
+        last = db.data("_meta")["nuclei_full"]
+        db.upsert(last["run"], "_meta", {"nuclei_full": {**last, "at": "2020-01-01T00:00:00+00:00"}})
+        db.close()
+        self.assertEqual(self._run(*args)[0], 0)
+        run_dir, _ = self._latest()
+        self.assertEqual((run_dir / "nuclei_targets.txt").read_text().split(),
+                         (run_dir / "live_urls.txt").read_text().split())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "tomllib needs Python 3.11")
+    def test_config_file(self):
+        root = Path(self.tmp.name)
+        (root / "words2.txt").write_text("admin\n")
+        config = root / "example.toml"
+        config.write_text('targets = ["example.com"]\nauthorized = true\nprofile = "full"\n'
+                          'header = ["X-Bug-Bounty: tester"]\nffuf-hosts = 2\nwordlist = "words2.txt"\n'
+                          'skip = "nuclei"\n')
+        code, output = self._run("-c", str(config))
+        self.assertEqual(code, 0, output)
+        _, s = self._latest()
+        self.assertEqual(s["profile"], "full")
+        self.assertEqual(len(self._logged(r"-u (\S+)/FUZZ")), 2)
+        self.assertTrue(self._logged(r"words2\.txt .* -H 'X-Bug-Bounty: tester'"))
+        self.assertFalse(self._logged(r"(?m)^\$ \S*/nuclei "))
+        # the command line wins over the file
+        self._run("-c", str(config), "-p", "passive", "--skip", "")
+        self.assertFalse(self._logged(r"(?m)^\$ \S*/naabu "))
+        for bad in ('nope = 1\n', 'threads = "many"\n', 'profile = "loud"\n', 'doctor = true\n', 'targets = "x"\n'):
+            config.write_text(bad)
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self._run("-c", str(config))
 
     def test_refuses_active_run_without_authorisation(self):
         code, output = self._run("example.com")

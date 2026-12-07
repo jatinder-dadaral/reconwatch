@@ -1,0 +1,3 @@
+[
+{"target":"http://127.0.0.1:8765","http_status":200,"request_config":{"headers":{"User-Agent":"WhatWeb/0.6.4"}},"plugins":{"Country":{"string":["RESERVED"],"module":["ZZ"]},"HTTPServer":{"string":["SimpleHTTP/0.6 Python/3.14.8"]},"IP":{"string":["127.0.0.1"]},"PasswordField":{"string":["pass"]},"Python":{"version":["3.14.8"]},"Script":{},"Title":{"string":["Staging Admin Login"]}}}
+]

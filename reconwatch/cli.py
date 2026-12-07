@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
+import shutil
 import signal
 import sys
 import time
@@ -34,6 +36,9 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="stages: " + ", ".join(ALL_STAGES))
     p.add_argument("targets", nargs="*", metavar="TARGET", help="domain, IP address, CIDR or URL")
     p.add_argument("-l", "--list", metavar="FILE", help="file with one target per line")
+    p.add_argument("-c", "--config", metavar="FILE",
+                   help="TOML file of options for one programme (targets, scope, header, webhook, ...); "
+                        "options on the command line win")
     p.add_argument("-n", "--name", help="workspace name (default: the target, or the list file's name)")
     p.add_argument("-o", "--output", default="data", metavar="DIR", help="base data directory (default: data)")
     p.add_argument("-p", "--profile", choices=sorted(PROFILES), default="default",
@@ -81,12 +86,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--nuclei-templates", metavar="PATH", help="nuclei: run only this template file or directory")
     p.add_argument("--no-template-update", action="store_true",
                    help="nuclei: do not update the templates before scanning")
+    p.add_argument("--nuclei-full-every", type=int, default=0, metavar="DAYS",
+                   help="nuclei: scan everything every DAYS days and only new or changed services in between "
+                        "(default: 0, scan everything on every run)")
     p.add_argument("--js-max", type=int, default=300, metavar="N",
                    help="js: most JavaScript files to fetch per run (default: 300)")
     p.add_argument("--nuclei-timeout", type=int, default=60, metavar="MIN", help="nuclei: stop after MIN minutes")
     p.add_argument("--webhook", default=os.environ.get("RECONWATCH_WEBHOOK", ""), metavar="URL",
                    help="where to post what is new and failed runs: a Discord or Slack webhook, a Telegram "
                         "sendMessage URL with ?chat_id=, or ntfy+https://ntfy.sh/TOPIC (or set RECONWATCH_WEBHOOK)")
+    p.add_argument("--keep", type=int, default=0, metavar="N",
+                   help="keep the raw output of the newest N runs and delete older run folders "
+                        "(default: 0, keep everything; the history stays in the database)")
+    p.add_argument("--resume", action="store_true",
+                   help="continue the last run if it was interrupted: tools that had finished are not run again")
     p.add_argument("--reviewed", action="append", default=[], metavar="ITEM",
                    help="mark a 'worth a manual look' item or a finding as reviewed and exit; give the URL, host "
                         "or port as the report shows it (repeatable; needs the target or -n)")
@@ -123,6 +136,100 @@ def doctor() -> int:
             "         Free-tier keys (GitHub, SecurityTrails, Chaos, VirusTotal, Shodan) find many more names:\n"
             "         https://docs.projectdiscovery.io/tools/subfinder/install#post-install-configuration")
     return 0
+
+
+CONFIG_PATHS = {"list", "scope", "output", "resolvers", "wordlist", "nuclei_templates"}
+CONFIG_ONLY_CLI = {"config", "doctor", "import_scope", "reviewed", "unreviewed", "resume", "help", "version"}
+
+
+def load_config(path: str, parser: argparse.ArgumentParser) -> dict:
+    """Options from a TOML file, checked against the command-line options they
+    stand for. Keys are the long option names (dashes or underscores) plus
+    `targets`; file paths are relative to the config file."""
+    try:
+        import tomllib
+    except ImportError:
+        parser.error("--config needs Python 3.11 or newer")
+    try:
+        data = tomllib.loads(Path(path).read_text())
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        parser.error(f"cannot read config {path}: {exc}")
+    actions = {a.dest: a for a in parser._actions}
+    base = Path(path).resolve().parent
+    out: dict = {}
+    for raw, value in data.items():
+        key = raw.replace("-", "_")
+        action = actions.get(key)
+        if action is None or key in CONFIG_ONLY_CLI:
+            parser.error(f"config {path}: unknown option {raw!r}")
+        if key == "targets" or isinstance(action, argparse._AppendAction):
+            good = isinstance(value, list) and all(isinstance(v, str) for v in value)
+            want = "a list of strings"
+        elif isinstance(action, argparse._StoreTrueAction):
+            good, want = isinstance(value, bool), "true or false"
+        elif action.type is int:
+            good, want = isinstance(value, int) and not isinstance(value, bool), "a whole number"
+        else:
+            good, want = isinstance(value, str), "a string"
+        if good and action.choices and value not in action.choices:
+            good, want = False, "one of " + ", ".join(sorted(action.choices))
+        if not good:
+            parser.error(f"config {path}: {raw} must be {want}")
+        if key in CONFIG_PATHS:
+            value = str(base / Path(value).expanduser())
+        out[key] = value
+    return out
+
+
+def lock_workspace(workspace: Path):
+    """Take the workspace's lock, or return None if another run holds it. The
+    lock goes away with the process, so a crashed run never blocks the next."""
+    workspace.mkdir(parents=True, exist_ok=True)
+    fh = open(workspace / ".lock", "a+")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(f"{os.getpid()}\n")
+    fh.flush()
+    return fh
+
+
+RUN_DIR_RE = re.compile(r"\d{8}-\d{6}(-\d)?")
+
+
+def _run_dirs(workspace: Path) -> list[Path]:
+    runs = workspace / "runs"
+    if not runs.is_dir():
+        return []
+    return sorted(d for d in runs.iterdir() if RUN_DIR_RE.fullmatch(d.name) and d.is_dir() and not d.is_symlink())
+
+
+def _state(outdir: Path, **values) -> dict:
+    """Read, and with values update, the small file that says how a run ended."""
+    path = outdir / "run.json"
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        state = {}
+    if values:
+        state.update(values)
+        path.write_text(json.dumps(state) + "\n")
+    return state if isinstance(state, dict) else {}
+
+
+def prune_runs(workspace: Path, keep: int, current: Path) -> int:
+    """Delete the oldest run folders beyond the newest `keep`. Returns how many."""
+    runs = _run_dirs(workspace)
+    removed = 0
+    for old in runs[: max(0, len(runs) - keep)]:
+        if old != current:
+            shutil.rmtree(old, ignore_errors=True)
+            removed += 1
+    return removed
 
 
 def _stages(value: str, parser: argparse.ArgumentParser) -> set[str]:
@@ -214,6 +321,14 @@ def _on_sigint(signum, frame):
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.config:
+        config = load_config(args.config, parser)
+        targets_from_config = config.pop("targets", [])
+        parser.set_defaults(**config)
+        args = parser.parse_args(argv)
+        # Targets on the command line (or a list file given there) replace the file's.
+        if not args.targets and (not args.list or "list" in config):
+            args.targets = targets_from_config
     if args.doctor:
         return doctor()
     if args.import_scope:
@@ -244,6 +359,9 @@ def main(argv: list[str] | None = None) -> int:
                  "js_max", "port_rate", "url_probe_max", "arjun_urls"):
         if getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} must be at least 1")
+    for name in ("keep", "nuclei_full_every"):
+        if getattr(args, name) < 0:
+            parser.error(f"--{name.replace('_', '-')} cannot be negative")
     if not re.fullmatch(r"(\d{1,5}(-\d{1,5})?(,\d{1,5}(-\d{1,5})?)*)?", args.exclude_ports):
         parser.error(f"invalid --exclude-ports {args.exclude_ports!r}; expected e.g. 25,9100 or 8000-8100")
     if args.resolvers and not Path(args.resolvers).is_file():
@@ -282,19 +400,55 @@ def main(argv: list[str] | None = None) -> int:
         say("Aborted: authorisation not confirmed.")
         return 1
 
+    # Two runs in one workspace would mix their results in the database, so a
+    # scheduled run that finds the previous one still going does not start.
+    workspace = Path(args.output) / label
+    lock = lock_workspace(workspace)
+    if lock is None:
+        say(f"Another reconwatch run is using {workspace}; not starting a second one.")
+        return 75
+    try:
+        return _run(args, targets, domains, ips, scope, enabled, label, workspace)
+    finally:
+        lock.close()
+
+
+def _run(args, targets, domains, ips, scope, enabled, label, workspace) -> int:
     # ---- workspace -------------------------------------------------------
     started = datetime.now().astimezone()
     t0 = time.monotonic()
-    workspace = Path(args.output) / label
-    outdir = workspace / "runs" / f"{started:%Y%m%d-%H%M%S}"
-    outdir.mkdir(parents=True, exist_ok=True)
     db = DB(workspace / "recon.db")
-    run_id = db.start_run(started.isoformat(timespec="seconds"), [t.value for t in targets], args.profile)
+    outdir, run_id = None, 0
+    if args.resume:
+        # Only the newest run can be continued, and only if it did not finish:
+        # stopped with Ctrl-C ("interrupted") or killed outright ("running").
+        last = (_run_dirs(workspace) or [None])[-1]
+        state = _state(last) if last else {}
+        info = db.run_info(state.get("run_id", 0)) if state.get("status") in ("running", "interrupted") else None
+        if info:
+            outdir, run_id = last, state["run_id"]
+            started = datetime.fromisoformat(info["started"])
+        else:
+            say("Nothing to resume: the last run finished. Starting a new one.")
+    resuming = outdir is not None
+    if not resuming:
+        outdir = workspace / "runs" / f"{started:%Y%m%d-%H%M%S}"
+        for n in range(2, 10):             # a second run within the same second gets its own folder
+            if not outdir.exists():
+                break
+            outdir = outdir.with_name(f"{started:%Y%m%d-%H%M%S}-{n}")
+        outdir.mkdir(parents=True, exist_ok=True)
+        run_id = db.start_run(started.isoformat(timespec="seconds"), [t.value for t in targets], args.profile)
+    _state(outdir, run_id=run_id, status="running")
     bins = {name: runner.find_tool(name) for name in EXTERNAL_TOOLS}
     ctx = Ctx(opts=args, domains=domains, ips=ips, scope=scope, outdir=outdir, db=db, run_id=run_id,
-              enabled=enabled, bins=bins,
+              enabled=enabled, bins=bins, resume=resuming,
               extra_probe=[f"{t.value}:{t.port}" for t in targets if t.port])
-    ctx.log.write_text(f"reconwatch {__version__} started {started.isoformat(timespec='seconds')}\n")
+    with open(ctx.log, "a") as log:
+        log.write(f"reconwatch {__version__} {'resumed' if resuming else 'started'} "
+                  f"{datetime.now().astimezone().isoformat(timespec='seconds')}\n")
+    if resuming:
+        say(f"resuming: run #{run_id} from {started:%Y-%m-%d %H:%M}; tools that had finished are not run again")
 
     say(f"targets : {len(domains)} domain(s), {len(ips)} IP(s)")
     say(f"scope   : {scope.describe()[:300]}")
@@ -340,6 +494,7 @@ def main(argv: list[str] | None = None) -> int:
     })
     paths = report.write_reports(outdir, summary)
     export.write_exports(outdir, summary, scope)
+    _state(outdir, status="interrupted" if interrupted else "complete")
     latest = workspace / "latest"
     try:
         if latest.is_symlink() or latest.exists():
@@ -365,6 +520,12 @@ def main(argv: list[str] | None = None) -> int:
     say(f"  report     : {paths['html']}")
     say(f"               {paths['markdown']}")
     say(f"  exports    : {outdir / 'export'} (Burp scope, CSV)")
+    if ctx.reused:
+        say(f"  resumed    : kept the output of {ctx.reused} tool runs that had already finished")
+    if args.keep:
+        removed = prune_runs(workspace, args.keep, outdir)
+        if removed:
+            say(f"  retention  : deleted {removed} older run folder{'' if removed == 1 else 's'} (--keep {args.keep})")
     db.close()
 
     failed = [st["name"] for st in ctx.stage_log if st["status"].startswith("failed")]

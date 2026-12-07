@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -60,9 +62,17 @@ class Ctx:
     networks: list[dict] = field(default_factory=list)       # ASNs the target's addresses sit in
     params: dict[str, dict] = field(default_factory=dict)    # url -> parameters arjun found
     baseline: set[str] = field(default_factory=set)          # kinds recorded for the first time: not "new"
+    resume: bool = False                                     # continuing an interrupted run in the same folder
+    reused: int = 0                                          # commands whose earlier output was kept
 
     def __post_init__(self):
         self.log = self.outdir / "pipeline.log"
+        self._journal_path = self.outdir / "commands.jsonl"
+        self._journal_lock = threading.Lock()
+        # Commands that finished cleanly in an earlier attempt at this run,
+        # with the state of their input files at the time.
+        self._journal = {json.dumps(e["cmd"]): e["inputs"] for e in read_jsonl(self._journal_path)
+                         if isinstance(e.get("cmd"), list) and isinstance(e.get("inputs"), dict)} if self.resume else {}
 
     @property
     def stopped(self) -> bool:
@@ -86,8 +96,46 @@ class Ctx:
             self.record(name, "missing", f"install with: {runner.INSTALL_HINTS[binary or name]}")
         return path
 
+    def _inputs(self, cmd: list[str], stdin_file: Path | None) -> dict[str, str]:
+        """Digest of every file in the run folder that the command names. Lines
+        are sorted first: the order of a target list does not change the result."""
+        found: dict[str, str] = {}
+        for arg in [*cmd[1:], *([str(stdin_file)] if stdin_file else [])]:
+            for cand in {arg, arg.partition("=")[2]}:        # also --flag=PATH
+                path = Path(cand) if cand else None
+                if path and self.outdir in path.parents and path.is_file():
+                    found[cand] = hashlib.sha256(b"\n".join(sorted(path.read_bytes().splitlines()))).hexdigest()
+        return found
+
     def run(self, cmd: list[str], **kw) -> runner.RunResult:
-        return runner.run(cmd, self.log, **kw)
+        """Run a tool. In a resumed run, a command that already finished with
+        the same arguments and the same input files is not run again; the stage
+        reads the output it left behind."""
+        key = json.dumps(cmd)
+        before = self._inputs(cmd, kw.get("stdin_file"))
+        known = self._journal.get(key)
+        if known is not None and all(before.get(path) == digest for path, digest in known.items()):
+            with self._journal_lock:
+                self.reused += 1
+            with open(self.log, "a") as log:
+                log.write(f"\n# reused the finished output of: {' '.join(cmd)}\n")
+            return runner.RunResult(0, 0.0, reused=True)
+        res = runner.run(cmd, self.log, **kw)
+        if res.status == "ok":
+            # A file the command changed is its output, not an input.
+            after = self._inputs(cmd, kw.get("stdin_file"))
+            inputs = {path: digest for path, digest in before.items() if after.get(path) == digest}
+            with self._journal_lock, open(self._journal_path, "a") as fh:
+                fh.write(json.dumps({"cmd": cmd, "inputs": inputs}) + "\n")
+        return res
+
+    def keep(self, name: str, value: str) -> str:
+        """A value made up once per run and read back when the run is resumed."""
+        path = self.outdir / f".{name}"
+        if self.resume and path.is_file():
+            return path.read_text().strip() or value
+        path.write_text(value + "\n")
+        return value
 
     def headers(self, flag: str) -> list[str]:
         """Custom request headers as repeated `flag value` arguments."""

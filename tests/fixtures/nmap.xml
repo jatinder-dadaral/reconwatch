@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/share/nmap/nmap.xsl" type="text/xsl"?>
+<!-- Nmap 7.99 scan initiated Mon Dec  7 12:38:46 2026 as: /usr/lib/nmap/nmap -&#45;privileged -Pn -sV -&#45;version-light -&#45;open -T4 -&#45;host-timeout 15m -oX /run/nmap.xml -p 5432 -iL /run/nmap_service_targets.txt -->
+<nmaprun scanner="nmap" args="/usr/lib/nmap/nmap -&#45;privileged -Pn -sV -&#45;version-light -&#45;open -T4 -&#45;host-timeout 15m -oX /run/nmap.xml -p 5432 -iL /run/nmap_service_targets.txt" start="1796627326" startstr="Mon Dec  7 12:38:46 2026" version="7.99" xmloutputversion="1.05">
+<scaninfo type="syn" protocol="tcp" numservices="1" services="5432"/>
+<verbose level="0"/>
+<debugging level="0"/>
+<host starttime="1796627326" endtime="1796627332"><status state="up" reason="user-set" reason_ttl="0"/>
+<address addr="127.0.0.1" addrtype="ipv4"/>
+<hostnames>
+<hostname name="localhost" type="PTR"/>
+</hostnames>
+<ports><port protocol="tcp" portid="5432"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="postgresql" product="PostgreSQL DB" method="probed" conf="10"><cpe>cpe:/a:postgresql:postgresql</cpe></service></port>
+</ports>
+<times srtt="244" rttvar="5000" to="100000"/>
+</host>
+<runstats><finished time="1796627332" timestr="Mon Dec  7 12:38:52 2026" summary="Nmap done at Mon Dec  7 12:38:52 2026; 1 IP address (1 host up) scanned in 6.44 seconds" elapsed="6.44" exit="success"/><hosts up="1" down="0" total="1"/>
+</runstats>
+</nmaprun>

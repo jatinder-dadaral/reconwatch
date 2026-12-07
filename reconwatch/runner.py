@@ -101,6 +101,7 @@ class RunResult:
     seconds: float
     interrupted: bool = False
     timed_out: bool = False
+    reused: bool = False       # --resume: the command had already finished in the first attempt
 
     @property
     def status(self) -> str:

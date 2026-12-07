@@ -108,7 +108,7 @@ def js_stage(ctx: Ctx) -> None:
     for url in ctx.js_urls:
         files.setdefault(js_key(url), url)
     # Capped like the other stages: files never fetched first, then oldest first.
-    seen = ctx.db.last_runs("js")
+    seen = ctx.db.last_runs("js", ctx.run_id)
     order = sorted(files, key=lambda k: seen.get(k, 0))
     over = max(0, len(order) - opts.js_max)
     urls = [files[k] for k in order[: opts.js_max]]

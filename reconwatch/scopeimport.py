@@ -164,8 +164,8 @@ def run(spec: str, say=print) -> int:
     if path.exists():
         # An existing file may have been corrected by hand: show what the
         # programme changed and leave the choice to the user.
-        old = {l.split("#", 1)[0].strip() for l in path.read_text().splitlines()} - {""}
-        new = {l.split("#", 1)[0].strip() for l in lines} - {""}
+        old = {ln.split("#", 1)[0].strip() for ln in path.read_text().splitlines()} - {""}
+        new = {ln.split("#", 1)[0].strip() for ln in lines} - {""}
         if old == new:
             say(f"{path} already matches the published scope ({stats['rules']} rules).")
             return 0
