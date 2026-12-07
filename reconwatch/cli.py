@@ -14,7 +14,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, active, discovery, report, runner
+from . import __version__, active, discovery, jsmon, report, runner
 from .context import ALL_STAGES, EXTERNAL_TOOLS, NO_TARGET_TRAFFIC, PROFILES, Ctx
 from .db import DB
 from .runner import say
@@ -37,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", default="data", metavar="DIR", help="base data directory (default: data)")
     p.add_argument("-p", "--profile", choices=sorted(PROFILES), default="default",
                    help="passive: no traffic to the target; default: + nmap, httpx, screenshots, whatweb, "
-                        "katana; full: + amass, dnsgen/massdns, ffuf and nuclei")
+                        "katana, js; full: + amass, dnsgen/massdns, ffuf and nuclei")
     p.add_argument("--skip", default="", metavar="STAGES", help="comma-separated stages to leave out")
     p.add_argument("--only", default="", metavar="STAGES", help="run only these stages (overrides the profile)")
     p.add_argument("--scope", metavar="FILE", help="scope file; default is each domain with its subdomains and each IP")
@@ -67,6 +67,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--nuclei-severity", default="low,medium,high,critical", metavar="LIST",
                    help="nuclei: severities to run (default: low,medium,high,critical)")
     p.add_argument("--nuclei-templates", metavar="PATH", help="nuclei: run only this template file or directory")
+    p.add_argument("--no-template-update", action="store_true",
+                   help="nuclei: do not update the templates before scanning")
+    p.add_argument("--js-max", type=int, default=300, metavar="N",
+                   help="js: most JavaScript files to fetch per run (default: 300)")
     p.add_argument("--nuclei-timeout", type=int, default=60, metavar="MIN", help="nuclei: stop after MIN minutes")
     p.add_argument("--webhook", default=os.environ.get("RECONWATCH_WEBHOOK", ""), metavar="URL",
                    help="Discord/Slack webhook that receives what is new (or set RECONWATCH_WEBHOOK)")
@@ -163,7 +167,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(exc))
     if not targets:
         parser.error("no targets found in the input")
-    for name in ("rate_limit", "threads", "top_ports", "max_ips", "amass_timeout", "crawl_depth", "ffuf_hosts"):
+    for name in ("rate_limit", "threads", "top_ports", "max_ips", "amass_timeout", "crawl_depth", "ffuf_hosts",
+                 "js_max"):
         if getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} must be at least 1")
     if args.resolvers and not Path(args.resolvers).is_file():
@@ -233,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
             ("Web probing and screenshots", active.probe_stage),
             ("Technology fingerprinting", active.whatweb_stage),
             ("URL collection", active.urls_stage),
+            ("JavaScript", jsmon.js_stage),
             ("Content discovery", active.ffuf_stage),
             ("Vulnerability checks", active.nuclei_stage),
         ):
@@ -273,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
     if d["first_run"]:
         say("  new        : first run, baseline saved")
     else:
-        say(f"  new        : {d['total_new']} item(s) since the last run")
+        say(f"  changes    : {d['total_new']} since the last run")
         if d["total_new"]:
             say("\n" + report.diff_text(summary))
             if args.webhook:

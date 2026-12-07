@@ -15,12 +15,14 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import __version__
-from .active import PATH_TAGS, TAG_ORDER
+from .active import HTTP_TRACKED, PATH_TAGS, TAG_ORDER
 from .context import Ctx
 from .targets import hostname_of
 
 SEVERITY_ORDER = ["critical", "high", "medium", "low", "info", "unknown"]
-DIFF_KINDS = [("finding", "nuclei findings"), ("host", "subdomains"), ("port", "open ports"), ("http", "live web services"),
+DIFF_KINDS = [("finding", "nuclei findings"), ("secret", "possible secrets in JavaScript"),
+              ("attention", "things worth a manual look"), ("host", "subdomains"), ("port", "open ports"),
+              ("http", "live web services"), ("js_endpoint", "endpoints in JavaScript"),
               ("url", "interesting URLs"), ("path", "paths (ffuf)")]
 
 KEYWORDS = {
@@ -67,15 +69,55 @@ def attention(ctx: Ctx) -> list[dict]:
     return out
 
 
-def build_diff(ctx: Ctx) -> dict:
+def _http_changes(old: dict, now: dict) -> list[str]:
+    out = []
+    for field, label in (("status", "status"), ("title", "title"), ("webserver", "server")):
+        if field in old and old[field] != now.get(field):
+            out.append(f"{label} {old[field] or 'none'} -> {now.get(field) or 'none'}")
+    if "tech" in old and set(old["tech"]) != set(now.get("tech") or []):
+        added, removed = set(now.get("tech") or []) - set(old["tech"]), set(old["tech"]) - set(now.get("tech") or [])
+        out.append("technologies " + ", ".join([f"+{t}" for t in sorted(added)] + [f"-{t}" for t in sorted(removed)]))
+    return out
+
+
+def _host_changes(ctx: Ctx) -> list[str]:
+    """Known names that started or stopped resolving, or whose CNAME moved."""
+    out = []
+    for name, now, old in ctx.db.changed(ctx.run_id, "host"):
+        if "resolves" in old and old["resolves"] != now.get("resolves"):
+            out.append(f"{name}: now resolves to {', '.join(now.get('ips') or [])}" if now.get("resolves")
+                       else f"{name}: stopped resolving")
+        if "cname_to" in old and old["cname_to"] != now.get("cname_to"):
+            out.append(f"{name}: CNAME {old['cname_to'] or 'none'} -> {now.get('cname_to') or 'none'}")
+    return out
+
+
+def build_diff(ctx: Ctx, attention_known: bool) -> dict:
+    """What is new, what changed and what went away since the earlier runs.
+
+    `new` holds assets first seen in this run. `groups` holds the other kinds
+    of change as ready-to-print lines."""
     first = ctx.db.is_first_run(ctx.run_id)
-    new = {} if first else {kind: [k for k, _ in ctx.db.new(ctx.run_id, kind)] for kind, _ in DIFF_KINDS}
-    changed = [] if first else [
-        {"url": url, "was": {f: old.get(f) for f in ("status", "title")},
-         "now": {f: data.get(f) for f in ("status", "title")}}
-        for url, data, old in ctx.db.changed(ctx.run_id, "http")]
-    return {"first_run": first, "new": new, "changed": changed,
-            "total_new": sum(len(v) for v in new.values()) + len(changed)}
+    if first:
+        return {"first_run": True, "new": {}, "changed": [], "groups": [], "total_new": 0}
+    new = {kind: [k for k, _ in ctx.db.new(ctx.run_id, kind)] for kind, _ in DIFF_KINDS}
+    # The first time a kind is recorded there is nothing to compare it with.
+    if not attention_known:
+        new["attention"] = []
+    if ctx.js.get("baseline"):
+        new["js_endpoint"] = []
+    changed = [{"url": url, "changes": _http_changes(old, data),
+                "was": {f: old.get(f) for f in HTTP_TRACKED}, "now": {f: data.get(f) for f in HTTP_TRACKED}}
+               for url, data, old in ctx.db.changed(ctx.run_id, "http")]
+    changed = [c for c in changed if c["changes"]]      # e.g. the same technologies in another order
+    groups = [{"label": label, "items": items} for label, items in (
+        ("DNS changes", _host_changes(ctx)),
+        ("JavaScript files that changed", [k for k, _, _ in ctx.db.changed(ctx.run_id, "js")]),
+        ("Ports no longer open", ctx.gone.get("port", [])),
+        ("Web services no longer answering", ctx.gone.get("http", [])),
+    ) if items]
+    return {"first_run": False, "new": new, "changed": changed, "groups": groups,
+            "total_new": sum(len(v) for v in new.values()) + len(changed) + sum(len(g["items"]) for g in groups)}
 
 
 def build_summary(ctx: Ctx, meta: dict) -> dict:
@@ -86,17 +128,25 @@ def build_summary(ctx: Ctx, meta: dict) -> dict:
     resolved = sum(1 for h in ctx.hosts.values() if h["ips"])
     rank = {s: i for i, s in enumerate(SEVERITY_ORDER)}
     findings = sorted(ctx.findings.values(), key=lambda f: (rank.get(f["severity"], 9), f["template"], f["matched_at"]))
+    # Remembered like any other asset, so a new takeover candidate or a new
+    # risky port shows up in the diff and the alert, not only in the table.
+    worth = attention(ctx)
+    ctx.db.upsert(ctx.run_id, "attention", {f"{a['item']}: {a['why']}": {} for a in worth})
+    attention_known = bool(ctx.db.mark_done(ctx.run_id, "attention"))
     return {
         "tool": "reconwatch", "version": __version__, **meta,
         "stages": ctx.stage_log,
         "counts": {"subdomains": len(ctx.hosts), "resolved": resolved, "out_of_scope_dropped": ctx.dropped,
                    "open_ports": len(ctx.ports), "live": len(ctx.live), "urls": ctx.url_total,
                    "interesting_urls": len(ctx.urls), "paths": len(ctx.paths),
-                   "findings": len(findings),
+                   "findings": len(findings), "js_files": ctx.js.get("files", 0),
+                   "secrets": len(ctx.js.get("secrets", [])),
                    "screenshots": len(ctx.screenshots)},
-        "diff": build_diff(ctx),
+        "diff": build_diff(ctx, attention_known),
         "findings": findings,
-        "attention": attention(ctx),
+        "attention": worth,
+        "js": {"files": ctx.js.get("files", 0), "secrets": ctx.js.get("secrets", []),
+               "endpoints": ctx.js.get("endpoints", [])},
         "whois": ctx.whois,
         "reverse_dns": ctx.ptr,
         "live": [{**h, "screenshot": ctx.screenshots.get(h["url"].rstrip("/"), "")} for h in ctx.live],
@@ -111,7 +161,7 @@ def build_summary(ctx: Ctx, meta: dict) -> dict:
 def diff_text(s: dict, limit: int = 15) -> str:
     """Short plain-text summary of what is new, used for the webhook alert."""
     d = s["diff"]
-    lines = [f"reconwatch: {s['workspace']} run #{s['run_id']}: {d['total_new']} new item(s)"]
+    lines = [f"reconwatch: {s['workspace']} run #{s['run_id']}: {d['total_new']} change(s)"]
     for kind, label in DIFF_KINDS:
         items = d["new"].get(kind, [])
         if items:
@@ -121,7 +171,12 @@ def diff_text(s: dict, limit: int = 15) -> str:
                 lines.append(f"  ... and {len(items) - limit} more")
     if d["changed"]:
         lines.append(f"\nChanged web services ({len(d['changed'])}):")
-        lines += [f"  {c['url']}: {c['was']['status']} -> {c['now']['status']}" for c in d["changed"][:limit]]
+        lines += [f"  {c['url']}: {'; '.join(c['changes'])}" for c in d["changed"][:limit]]
+    for g in d["groups"]:
+        lines.append(f"\n{g['label']} ({len(g['items'])}):")
+        lines += [f"  {i}" for i in g["items"][:limit]]
+        if len(g["items"]) > limit:
+            lines.append(f"  ... and {len(g['items']) - limit} more")
     return "\n".join(lines)
 
 
@@ -166,9 +221,9 @@ def render_markdown(s: dict) -> str:
                 L += [f"**New {label} ({len(d['new'][kind])})**", ""] + [f"- {_md(i)}" for i in d["new"][kind][:100]] + [""]
         if d["changed"]:
             L += ["**Changed web services**", ""] + _md_table(
-                ["URL", "Was", "Now"],
-                [[x["url"], f"{x['was']['status']} {x['was']['title']}", f"{x['now']['status']} {x['now']['title']}"]
-                 for x in d["changed"]])
+                ["URL", "What changed"], [[x["url"], "; ".join(x["changes"])] for x in d["changed"]])
+        for g in d["groups"]:
+            L += [f"**{g['label']} ({len(g['items'])})**", ""] + [f"- {_md(i)}" for i in g["items"][:100]] + [""]
     if s["findings"]:
         L += ["## Findings (nuclei)", "", "Template matches. Confirm each one by hand before reporting it.", ""]
         L += _md_table(["Severity", "Finding", "Matched at", "Template"],
@@ -189,6 +244,14 @@ def render_markdown(s: dict) -> str:
                        [[", ".join(u["tags"]), u["example"], ", ".join(u["sources"])] for u in s["urls"][:MAX_URLS]])
         if len(s["urls"]) > MAX_URLS:
             L += [f"{len(s['urls']) - MAX_URLS} more in summary.json.", ""]
+    if s["js"]["files"]:
+        L += ["## JavaScript", "", f"{s['js']['files']} files read, {len(s['js']['endpoints'])} endpoints found in them.", ""]
+        if s["js"]["secrets"]:
+            L += ["Possible secrets, shown shortened. Open the file to confirm before reporting.", ""]
+            L += _md_table(["Type", "Value", "File"], [[x["type"], x["value"], x["file"]] for x in s["js"]["secrets"]])
+        L += [f"- {_md(e)}" for e in s["js"]["endpoints"][:MAX_URLS]] + [""]
+        if len(s["js"]["endpoints"]) > MAX_URLS:
+            L += [f"{len(s['js']['endpoints']) - MAX_URLS} more in summary.json.", ""]
     if s["paths"]:
         L += ["## Content discovery (ffuf)", ""] + _md_table(
             ["URL", "Status", "Length"], [[p["url"], p["status"], p["length"]] for p in s["paths"]])
@@ -297,9 +360,11 @@ def render_html(s: dict) -> str:
                 P.append(f'<p class="new">New {_e(label)} ({len(items)})</p><ul>'
                          + "".join(f"<li>{_link(i)}</li>" for i in items[:100]) + "</ul>")
         if d["changed"]:
-            P.append('<p class="new">Changed web services</p>' + _table(["URL", "Was", "Now"], [
-                [_link(x["url"]), _e(f"{x['was']['status']} {x['was']['title']}"),
-                 _e(f"{x['now']['status']} {x['now']['title']}")] for x in d["changed"]]))
+            P.append('<p class="new">Changed web services</p>' + _table(["URL", "What changed"], [
+                [_link(x["url"]), _e("; ".join(x["changes"]))] for x in d["changed"]]))
+        for g in d["groups"]:
+            P.append(f'<p class="new">{_e(g["label"])} ({len(g["items"])})</p><ul>'
+                     + "".join(f"<li>{_link(i)}</li>" for i in g["items"][:100]) + "</ul>")
 
     if s["findings"]:
         P.append('<h2>Findings (nuclei)</h2><p class="note">Template matches. Confirm each one by hand before '
@@ -335,6 +400,16 @@ def render_html(s: dict) -> str:
                      [[_tags(u["tags"]), _link(u["example"]), _e(", ".join(u["sources"]))] for u in s["urls"][:MAX_URLS]]))
         if len(s["urls"]) > MAX_URLS:
             P.append(f'<p class="note">{len(s["urls"]) - MAX_URLS} more in summary.json.</p>')
+    if s["js"]["files"]:
+        P.append(f'<h2>JavaScript</h2><p class="note">{_e(s["js"]["files"])} files read, '
+                 f'{len(s["js"]["endpoints"])} endpoints found in them.</p>')
+        if s["js"]["secrets"]:
+            P.append('<p class="note">Possible secrets, shown shortened. Open the file to confirm before '
+                     "reporting.</p>" + _table(["Type", "Value", "File"], [
+                         [_e(x["type"]), _e(x["value"]), _link(x["file"])] for x in s["js"]["secrets"]]))
+        if s["js"]["endpoints"]:
+            P.append(f"<details><summary>{len(s['js']['endpoints'])} endpoints</summary>" + _table(
+                ["Endpoint"], [[_e(e)] for e in s["js"]["endpoints"][:MAX_URLS]]) + "</details>")
     if s["paths"]:
         P.append("<h2>Content discovery (ffuf)</h2>" + _table(["URL", "Status", "Length"], [
             [_link(p["url"]), _e(p["status"]), _e(p["length"])] for p in s["paths"]]))

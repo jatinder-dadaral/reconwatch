@@ -8,8 +8,8 @@
   ],
   "scope": "127.0.0.1/32",
   "profile": "full",
-  "started": "2026-12-07T10:31:07+05:30",
-  "duration_seconds": 570.2,
+  "started": "2026-12-07T10:54:44+05:30",
+  "duration_seconds": 619.3,
   "interrupted": false,
   "stages": [
     {
@@ -64,7 +64,7 @@
       "name": "httpx",
       "status": "ok",
       "detail": "1 live web services from 2 candidates",
-      "seconds": 6.8
+      "seconds": 6.9
     },
     {
       "name": "screenshots",
@@ -76,7 +76,7 @@
       "name": "whatweb",
       "status": "ok",
       "detail": "fingerprinted 1 of 1 services",
-      "seconds": 3.1
+      "seconds": 3.2
     },
     {
       "name": "gau",
@@ -87,20 +87,32 @@
     {
       "name": "katana",
       "status": "ok",
-      "detail": "1 in-scope URLs",
-      "seconds": 10.7
+      "detail": "3 in-scope URLs",
+      "seconds": 12.7
+    },
+    {
+      "name": "js",
+      "status": "ok",
+      "detail": "1 of 1 files read, 2 endpoints, 1 possible secrets",
+      "seconds": 2.3
     },
     {
       "name": "ffuf",
       "status": "ok",
-      "detail": "5 paths on 1 of 1 services (common.txt)",
+      "detail": "6 paths on 1 of 1 services (common.txt)",
       "seconds": 95.1
+    },
+    {
+      "name": "nuclei-templates",
+      "status": "ok",
+      "detail": "templates are up to date",
+      "seconds": 0.8
     },
     {
       "name": "nuclei",
       "status": "ok",
       "detail": "4 findings on 1 services",
-      "seconds": 446.5
+      "seconds": 490.2
     }
   ],
   "counts": {
@@ -109,10 +121,12 @@
     "out_of_scope_dropped": 0,
     "open_ports": 1,
     "live": 1,
-    "urls": 1,
-    "interesting_urls": 0,
-    "paths": 5,
+    "urls": 3,
+    "interesting_urls": 1,
+    "paths": 6,
     "findings": 4,
+    "js_files": 1,
+    "secrets": 1,
     "screenshots": 1
   },
   "diff": {
@@ -124,20 +138,31 @@
         "git-config @ http://127.0.0.1:8765/.git/config",
         "laravel-env @ http://127.0.0.1:8765/.env"
       ],
+      "secret": [],
+      "attention": [
+        "http://127.0.0.1:8765/.env: sensitive-looking file answers 200: check what it exposes",
+        "http://127.0.0.1:8765/.git/HEAD: sensitive-looking file answers 200: check what it exposes",
+        "http://127.0.0.1:8765/.git/config: sensitive-looking file answers 200: check what it exposes"
+      ],
       "host": [],
       "port": [],
       "http": [],
-      "url": [],
+      "js_endpoint": [],
+      "url": [
+        "http://127.0.0.1:8765/api/v1/users"
+      ],
       "path": [
         "http://127.0.0.1:8765/.env",
         "http://127.0.0.1:8765/.git",
         "http://127.0.0.1:8765/.git/HEAD",
         "http://127.0.0.1:8765/.git/config",
-        "http://127.0.0.1:8765/index.html"
+        "http://127.0.0.1:8765/index.html",
+        "http://127.0.0.1:8765/static"
       ]
     },
     "changed": [],
-    "total_new": 9
+    "groups": [],
+    "total_new": 14
   },
   "findings": [
     {
@@ -219,6 +244,20 @@
       "why": "PostgreSQL port is open"
     }
   ],
+  "js": {
+    "files": 1,
+    "secrets": [
+      {
+        "type": "AWS access key",
+        "value": "AKIAIO...MPLE (20 chars)",
+        "file": "http://127.0.0.1:8765/static/app.js"
+      }
+    ],
+    "endpoints": [
+      "127.0.0.1:8765/api/v1/users",
+      "127.0.0.1:8765/internal/admin/export?format=&user_id="
+    ]
+  },
   "whois": {
     "127.0.0.1": {
       "org": "Internet Assigned Numbers Authority",
@@ -264,7 +303,18 @@
       "tunnel": ""
     }
   ],
-  "urls": [],
+  "urls": [
+    {
+      "shape": "http://127.0.0.1:8765/api/v1/users",
+      "example": "http://127.0.0.1:8765/api/v1/users",
+      "tags": [
+        "api"
+      ],
+      "sources": [
+        "katana"
+      ]
+    }
+  ],
   "paths": [
     {
       "url": "http://127.0.0.1:8765/.env",
@@ -293,8 +343,14 @@
     {
       "url": "http://127.0.0.1:8765/index.html",
       "status": 200,
-      "length": 142,
-      "words": 6
+      "length": 185,
+      "words": 7
+    },
+    {
+      "url": "http://127.0.0.1:8765/static",
+      "status": 301,
+      "length": 0,
+      "words": 1
     }
   ],
   "hosts": []

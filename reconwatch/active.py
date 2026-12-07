@@ -95,6 +95,11 @@ def nmap_stage(ctx: Ctx) -> None:
     # A scan that was cut short only counts for the addresses it reported on.
     done = targets if res.status == "ok" else sorted({p["ip"] for p in ctx.ports.values()})
     ctx.db.upsert(ctx.run_id, "nmap_scanned", {ip: {} for ip in done})
+    # A port is gone if it was open the last time its address was scanned and
+    # a completed scan of that address no longer shows it.
+    if res.status == "ok":
+        ctx.gone["port"] = [key for key, p, last in ctx.db.not_seen(ctx.run_id, "port", 1)
+                            if p.get("ip") in scanned and p["ip"] in done and last >= scanned[p["ip"]]]
     detail = f"{len(ctx.ports)} open ports on {len({p['ip'] for p in ctx.ports.values()})} of {len(targets)} IPs"
     if skipped_cdn:
         detail += f", {skipped_cdn} CDN-fronted hosts not scanned"
@@ -128,7 +133,21 @@ def probe_candidates(ctx: Ctx) -> list[str]:
             for name in by_ip.get(p["ip"], [])[:25]:     # many names can share one IP
                 host = f"[{name}]" if ":" in name else name
                 out.setdefault(f"{host}:{p['port']}")
+    # Web services on other ports that earlier runs found are probed again even
+    # when nmap did not cover their address this time (it is capped and rotates).
+    names = set(out)
+    for url in ctx.db.last_runs("http"):
+        try:
+            parts = urlsplit(url)
+            port = parts.port
+        except ValueError:
+            continue
+        if port and parts.hostname in names and ctx.scope.allows(url):
+            out.setdefault(parts.netloc)
     return list(out)
+
+
+HTTP_TRACKED = ("status", "title", "webserver", "tech")    # a change in any of these is reported
 
 
 def parse_httpx(path: Path) -> list[dict]:
@@ -144,7 +163,7 @@ def parse_httpx(path: Path) -> list[dict]:
             "status": status if isinstance(status, int) else None,
             "title": str(rec.get("title") or "").strip(),
             "webserver": str(rec.get("webserver") or ""),
-            "tech": as_list(rec.get("tech")),
+            "tech": sorted(set(as_list(rec.get("tech")))),
             "ip": str(rec.get("host_ip") or next(iter(as_list(rec.get("a"))), "") or rec.get("host") or ""),
             "cdn": str(rec.get("cdn_name") or ""),
             "final_url": final if final != url else "",
@@ -201,7 +220,11 @@ def probe_stage(ctx: Ctx) -> None:
     write_lines(ctx.outdir / "live_urls.txt", [h["url"] for h in ctx.live])
     ctx.db.upsert(ctx.run_id, "http", {
         h["url"]: {k: h[k] for k in ("status", "title", "webserver", "tech", "ip", "cdn", "final_url")}
-        for h in ctx.live}, track=("status", "title"))
+        for h in ctx.live}, track=HTTP_TRACKED)
+    if res.status == "ok":
+        since = ctx.db.mark_done(ctx.run_id, "httpx")
+        if since:
+            ctx.gone["http"] = [url for url, _, _ in ctx.db.not_seen(ctx.run_id, "http", since)]
 
 
 # -------------------------------------------------------------- whatweb ----
@@ -355,6 +378,8 @@ def urls_stage(ctx: Ctx) -> None:
             shape, tags = classified
             kept += 1
             all_urls.setdefault(url)
+            if name == "katana" and urlsplit(url).path.lower().endswith((".js", ".mjs")):
+                ctx.js_urls.append(url)
             if tags:
                 entry = ctx.urls.setdefault(shape, {"example": url, "tags": tags, "sources": []})
                 if name not in entry["sources"]:
@@ -453,22 +478,43 @@ def nuclei_stage(ctx: Ctx) -> None:
     if "nuclei" not in ctx.enabled:
         ctx.record("nuclei", "skipped", "not enabled (use --profile full)")
         return
-    if not ctx.live:
+    # Names with a CNAME get the takeover templates whether or not they serve
+    # a web page: a dangling record has no live URL to scan.
+    cnames = sorted(n for n, h in ctx.hosts.items() if h["cname"] and (not h["ips"] or ctx.probeable(n)))
+    if not ctx.live and not cnames:
         ctx.record("nuclei", "skipped", "no live web services")
         return
     binary = ctx.tool("nuclei")
     if not binary:
         return
     opts = ctx.opts
-    out = ctx.outdir / "nuclei.jsonl"
-    cmd = [binary, "-l", str(ctx.outdir / "live_urls.txt"), "-jsonl", "-o", str(out), "-silent",
-           "-no-color", "-no-interactsh", "-disable-update-check", "-omit-raw", "-omit-template",
-           "-severity", opts.nuclei_severity, "-exclude-tags", "dos,intrusive,fuzz",
-           "-rate-limit", str(opts.rate_limit), *ctx.headers("-H")]
-    if opts.nuclei_templates:
-        cmd += ["-templates", opts.nuclei_templates]
-    res = ctx.run(cmd, timeout=opts.nuclei_timeout * 60)
-    # Templates can follow redirects; keep only matches on in-scope hosts.
-    ctx.findings = {k: f for k, f in parse_nuclei(out).items() if ctx.scope.allows(f["matched_at"])}
+    common = ["-jsonl", "-silent", "-no-color", "-no-interactsh", "-disable-update-check", "-omit-raw",
+              "-omit-template", "-rate-limit", str(opts.rate_limit), *ctx.headers("-H")]
+    if not opts.no_template_update:
+        # A monitor that runs for months must not keep using the templates it
+        # started with. This talks to GitHub, not to the target.
+        res = ctx.run([binary, "-update-templates", "-silent"], timeout=600)
+        # A failed update (offline, rate-limited) is not a failed run.
+        ctx.record("nuclei-templates", "ok" if res.status == "ok" else "skipped",
+                   "templates are up to date" if res.status == "ok"
+                   else f"update {res.status}; scanning with the installed templates", res.seconds)
+    if ctx.live and not ctx.stopped:
+        out = ctx.outdir / "nuclei.jsonl"
+        cmd = [binary, "-l", str(ctx.outdir / "live_urls.txt"), "-o", str(out), *common,
+               "-severity", opts.nuclei_severity, "-exclude-tags", "dos,intrusive,fuzz"]
+        if opts.nuclei_templates:
+            cmd += ["-templates", opts.nuclei_templates]
+        res = ctx.run(cmd, timeout=opts.nuclei_timeout * 60)
+        # Templates can follow redirects; keep only matches on in-scope hosts.
+        ctx.findings = {k: f for k, f in parse_nuclei(out).items() if ctx.scope.allows(f["matched_at"])}
+        ctx.record("nuclei", res.status, f"{len(ctx.findings)} findings on {len(ctx.live)} services", res.seconds)
+    if cnames and not ctx.stopped:
+        out = ctx.outdir / "nuclei_takeover.jsonl"
+        res = ctx.run([binary, "-l", str(write_lines(ctx.outdir / "takeover_hosts.txt", cnames)), "-o", str(out),
+                       *common, "-templates", "dns", "-templates", "http/takeovers", "-tags", "takeover"],
+                      timeout=opts.nuclei_timeout * 60)
+        found = {k: f for k, f in parse_nuclei(out).items() if ctx.scope.allows(f["matched_at"])}
+        ctx.findings.update(found)
+        ctx.record("nuclei-takeover", res.status, f"{len(found)} takeover matches on {len(cnames)} names with a CNAME",
+                   res.seconds)
     ctx.db.upsert(ctx.run_id, "finding", ctx.findings)
-    ctx.record("nuclei", res.status, f"{len(ctx.findings)} findings on {len(ctx.live)} services", res.seconds)

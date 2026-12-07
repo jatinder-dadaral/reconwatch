@@ -12,7 +12,7 @@ from .scope import Scope
 
 # Stages grouped by how much they touch the target.
 PASSIVE = ["whois", "subfinder", "assetfinder", "crtsh", "dnsx", "gau"]
-ACTIVE = ["nmap", "httpx", "screenshots", "whatweb", "katana"]
+ACTIVE = ["nmap", "httpx", "screenshots", "whatweb", "katana", "js"]
 # amass sends nothing to the target but is slow for the few names it adds, so
 # it only runs in the full profile. dnsgen also needs massdns.
 HEAVY = ["amass", "dnsgen", "ffuf", "nuclei"]
@@ -23,8 +23,8 @@ PROFILES = {
     "default": PASSIVE + ACTIVE,
     "full": PASSIVE + ACTIVE + HEAVY,
 }
-# "screenshots" is taken by httpx during the probe, "crtsh" is built in.
-EXTERNAL_TOOLS = [t for t in ALL_STAGES if t not in ("crtsh", "screenshots")] + ["massdns"]
+# "screenshots" and "js" are done with httpx, "crtsh" is built in.
+EXTERNAL_TOOLS = [t for t in ALL_STAGES if t not in ("crtsh", "screenshots", "js")] + ["massdns"]
 
 
 @dataclass
@@ -54,6 +54,9 @@ class Ctx:
     screenshots: dict[str, str] = field(default_factory=dict)
     findings: dict[str, dict] = field(default_factory=dict)  # nuclei results
     wildcards: dict[str, set] = field(default_factory=dict)  # root domain -> wildcard IPs
+    gone: dict[str, list[str]] = field(default_factory=dict)  # kind -> assets that were there and are not now
+    js_urls: list[str] = field(default_factory=list)         # JavaScript files the crawler saw
+    js: dict = field(default_factory=dict)                   # JavaScript monitoring results
 
     def __post_init__(self):
         self.log = self.outdir / "pipeline.log"

@@ -4,10 +4,11 @@ Automated recon and attack-surface monitoring for bug bounty and VAPT work.
 
 Give it a domain, an IP address, a CIDR, or a file with a mix of them. It runs
 the standard recon tools in the right order, keeps every asset it has ever seen
-in a small SQLite database, and on each later run tells you **what is new**:
-new subdomains, new open ports, new live web services, changed pages and new
-interesting endpoints. New assets are the least tested ones, so that is where
-the bugs are.
+in a small SQLite database, and on each later run tells you **what changed**:
+new subdomains, ports, web services and endpoints; names that started or
+stopped resolving or whose CNAME moved; services whose status, title or
+technology changed; JavaScript files with new content; and what went away.
+New and changed assets are the least tested ones, so that is where the bugs are.
 
 ```
  domain / IP / list
@@ -18,8 +19,9 @@ the bugs are.
           crt.sh     │   filter    (permutations)    resolve   ports   probe, detail,    tech
           amass     ─┘                                                 screenshots        │
                                                                                           ▼
-   report.html / report.md ◄─ diff ◄─ nuclei ◄─ ffuf ◄─ gau, katana
-   summary.json, webhook     SQLite   checks    paths    URLs + parameter tagging
+   report.html / report.md ◄─ diff ◄─ nuclei ◄─ ffuf ◄─ JavaScript ◄─ gau, katana
+   summary.json, webhook     SQLite   checks    paths    endpoints,    URLs + parameter
+                                      takeovers          secrets       tagging
 ```
 
 Pure Python standard library. No `pip install` needed.
@@ -76,7 +78,7 @@ python3 -m reconwatch example.com --only subfinder,dnsx,httpx
 ```
 
 Run the same command again later and the report opens with "New since last
-run". For daily monitoring, add a cron entry and a Discord or Slack webhook:
+run" (see [What a later run reports](#what-a-later-run-reports)). For daily monitoring, add a cron entry and a Discord or Slack webhook:
 
 ```cron
 0 6 * * * cd /path/to/reconwatch && RECONWATCH_WEBHOOK=https://discord.com/api/webhooks/... python3 -m reconwatch example.com -y --scope scope.txt >> cron.log 2>&1
@@ -90,7 +92,7 @@ from whatever was collected.
 | Profile | Stages | Traffic to the target |
 | --- | --- | --- |
 | `passive` | whois, subfinder, assetfinder, crt.sh, dnsx, gau | none (DNS lookups only) |
-| `default` | passive + nmap, httpx, screenshots, whatweb, katana | yes |
+| `default` | passive + nmap, httpx, screenshots, whatweb, katana, js | yes |
 | `full` | default + amass, dnsgen/massdns, ffuf, nuclei | yes, noisy |
 
 ### What each tool does here
@@ -106,8 +108,10 @@ from whatever was collected.
 | Screenshots | httpx + Chromium | The same httpx pass renders each live page, so screenshots obey `-H` and `--rate-limit`; a thumbnail goes in the HTML report |
 | Fingerprinting | whatweb | Technology and version detail (stealth level 1, one request per host) |
 | URLs | gau, katana | Archived URLs (Wayback Machine, Common Crawl, OTX, urlscan) plus a live crawl with JavaScript parsing |
+| JavaScript | httpx | Fetches the script files the crawl saw (up to `--js-max` per run), keeps a hash of each, and extracts endpoints and likely secrets. Secrets are shown shortened, never in full |
 | Content discovery | ffuf | Common paths on up to `--ffuf-hosts` services per run, with auto-calibration |
-| Vulnerability checks | nuclei | Known exposures, misconfigurations and takeovers; `dos`, `intrusive` and `fuzz` templates excluded, out-of-band checks off |
+| Vulnerability checks | nuclei | Known exposures and misconfigurations on live services; `dos`, `intrusive` and `fuzz` templates excluded, out-of-band checks off. Templates are updated before each scan (`--no-template-update` to skip) |
+| Takeovers | nuclei | The takeover templates run against every name that has a CNAME, including ones that no longer resolve and so have no live URL |
 
 URLs are reduced to endpoints (`?id=1` and `?id=2` are one endpoint) and tagged
 by parameter and path names: `idor`, `sqli`, `lfi`, `redirect/ssrf`, `rce`,
@@ -115,13 +119,32 @@ by parameter and path names: `idor`, `sqli`, `lfi`, `redirect/ssrf`, `rce`,
 lead first (`rce` and `sensitive-file` at the top, `auth` at the bottom). Tags
 are leads for manual testing in Burp, not findings.
 
+### What a later run reports
+
+| Change | How it is detected |
+| --- | --- |
+| New subdomain, port, web service, tagged URL, ffuf path, nuclei finding | First seen in this run |
+| New endpoint in JavaScript, new possible secret | First seen in any fetched script |
+| New item worth a manual look | A takeover candidate, risky port or exposed file that was not flagged before |
+| DNS change | A known name starts or stops resolving, or its CNAME points somewhere else |
+| Changed web service | Status, title, server header or detected technologies differ |
+| Changed JavaScript file | Same URL, different content hash |
+| Port no longer open | It was open at the last completed scan of that address and is not now |
+| Web service no longer answering | It answered in the last completed probe and does not now |
+
+A stage that was skipped, interrupted or timed out never produces "gone"
+entries: only a completed pass can show that something is missing. The same
+list goes to the webhook.
+
 ### New assets first
 
-nmap and ffuf are capped per run (`--max-ips`, `--ffuf-hosts`). When there is
+nmap, ffuf and the JavaScript fetch are capped per run (`--max-ips`,
+`--ffuf-hosts`, `--js-max`). When there is
 more than the cap, what has never been scanned or fuzzed goes first, newest
 asset first, and the rest follows oldest first. A new host is therefore always
 covered in the run that finds it, and repeated runs rotate through everything
-else instead of hitting the same hosts each time.
+else instead of hitting the same hosts each time. A web service on an unusual
+port stays monitored after nmap moves on: ports found earlier are probed again.
 
 ### Scope
 
@@ -146,6 +169,8 @@ sources are dropped before any active tool runs, and exclusions always win.
 | `--resolvers FILE` | system resolver | DNS resolvers for dnsx and massdns |
 | `--wordlist FILE`, `--ffuf-hosts N` | common.txt, 10 | ffuf input and breadth |
 | `--nuclei-severity LIST`, `--nuclei-templates PATH` | low to critical, all | nuclei selection |
+| `--no-template-update` | | Scan with the installed nuclei templates as they are |
+| `--js-max N` | 300 | Most JavaScript files fetched per run |
 | `--webhook URL` | `$RECONWATCH_WEBHOOK` | Where to post what is new |
 
 `python3 -m reconwatch -h` lists the rest.
@@ -161,7 +186,7 @@ data/<workspace>/
     summary.json               everything in machine-readable form
     pipeline.log               exact commands run and each tool's stderr
     hosts_all.txt  hosts_resolved.txt  live_urls.txt  urls_all.txt
-    subdomains/ whois/ urls/ ffuf/ httpx_store/ nmap.xml httpx.jsonl nuclei.jsonl ...   raw tool output
+    subdomains/ whois/ urls/ ffuf/ httpx_store/ js_store/ nmap.xml httpx.jsonl nuclei.jsonl ...   raw tool output
 ```
 
 ## Try it on the built-in lab
@@ -181,6 +206,7 @@ python3 -m reconwatch 127.0.0.1:8765 -y -p full       # terminal 2
 | `reconwatch/runner.py` | Finding tools, running them without a shell, timeouts, Ctrl-C |
 | `reconwatch/discovery.py` | whois, subdomain sources, permutations, DNS |
 | `reconwatch/active.py` | nmap, probing and screenshots, whatweb, URL collection and tagging, ffuf, nuclei |
+| `reconwatch/jsmon.py` | Fetching JavaScript, endpoint and secret extraction |
 | `reconwatch/db.py` | SQLite state used for the run-to-run diff |
 | `reconwatch/report.py` | Diff, "worth a manual look" heuristics, Markdown and HTML |
 
@@ -195,7 +221,10 @@ Design decisions worth being able to explain:
   from the target. Everything is HTML-escaped and only `http(s)` URLs become
   links, otherwise a target with a `<script>` title would get XSS in your report.
 - **State makes it a monitor, not a scanner.** One generic `assets` table with
-  `first_run` and `last_run`; "new" is simply `first_run = this run`.
+  `first_run` and `last_run`; "new" is simply `first_run = this run`, and
+  "gone" is `last_run` older than the last completed pass.
+- **Secrets are not copied around.** A key found in a script is shown as its
+  first and last characters only, in the report, the JSON and the webhook.
 - **DNS results get a second opinion.** Public resolvers drop bulk queries on
   many networks, which makes live hosts look dead, so the system resolver is the
   default and unanswered names are re-checked.
@@ -219,6 +248,12 @@ The suite uses fake versions of every tool, so it needs no network.
   (`*.dev.example.com`) is not recognised.
 - nuclei matches are template hits, not confirmed bugs. Verify by hand before
   reporting anything.
+- JavaScript analysis is pattern matching on well-known token formats and
+  quoted paths. It does not unpack source maps or follow dynamic imports, and
+  a bundle whose file name changes on every deploy shows up through its new
+  endpoints, not as a "changed file".
+- Disappeared subdomains are reported when they stop resolving, not when a
+  passive source stops listing them. ffuf paths that go away are not reported.
 - ffuf and nmap are capped (`--ffuf-hosts`, `--max-ips`) to keep runs polite;
   with more assets than the cap, full coverage takes several runs.
 

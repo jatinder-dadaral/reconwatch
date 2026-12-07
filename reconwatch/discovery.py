@@ -346,10 +346,15 @@ def resolve_stage(ctx: Ctx) -> None:
                 flagged += 1
     resolved = [n for n in names if ctx.hosts[n]["ips"]]
     write_lines(ctx.outdir / "hosts_resolved.txt", resolved)
+    # `resolves` and `cname_to` are what the diff watches: a known name that
+    # starts or stops resolving, or whose CNAME now points somewhere else.
+    # After a cut-short lookup a name without an answer says nothing, so its
+    # stored state is left alone.
+    complete = status == "ok" and not ctx.stopped
     ctx.db.upsert(ctx.run_id, "host", {
         n: {"sources": sorted(h["sources"]), "ips": h["ips"], "cname": h["cname"], "cdn": h["cdn"],
-            "wildcard": h["wildcard"]}
-        for n, h in ctx.hosts.items()})
+            "wildcard": h["wildcard"], "resolves": bool(h["ips"]), "cname_to": (h["cname"] or [""])[0]}
+        for n, h in ctx.hosts.items() if complete or h["ips"] or h["cname"]}, track=("resolves", "cname_to"))
     detail = f"{len(resolved)} of {len(names)} names resolve"
     if flagged:
         skipped = sum(1 for n in resolved if not ctx.probeable(n))

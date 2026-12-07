@@ -1,8 +1,10 @@
 """SQLite state: every asset ever seen for a workspace, and when.
 
 One generic table keeps the schema small. `kind` is one of:
-host, port, http, tech, url, path, finding, whois, plus nmap_scanned and
-ffuf_fuzzed, which remember what the capped stages have already covered. An asset whose `first_run` equals
+host, port, http, tech, url, path, finding, attention, js, js_endpoint,
+secret, whois; plus nmap_scanned and ffuf_fuzzed, which remember what the
+capped stages have already covered, and _done, which remembers the last run
+in which a stage completed. An asset whose `first_run` equals
 the current run is new; that is the whole diffing mechanism.
 """
 
@@ -67,7 +69,9 @@ class DB:
                             (kind, key, blob, run_id, run_id))
                 continue
             old = json.loads(row[0])
-            if track and any(old.get(f) != data.get(f) for f in track):
+            # A field the stored row does not have yet (written by an older
+            # version) is not a change.
+            if track and any(f in old and old[f] != data.get(f) for f in track):
                 cur.execute("UPDATE assets SET data = ?, last_run = ?, changed_run = ?, previous = ? "
                             "WHERE kind = ? AND key = ?", (blob, run_id, run_id, row[0], kind, key))
             else:
@@ -84,6 +88,20 @@ class DB:
         rows = self.conn.execute("SELECT key, data, previous FROM assets WHERE kind = ? AND changed_run = ? "
                                  "AND first_run < ? ORDER BY key", (kind, run_id, run_id)).fetchall()
         return [(k, json.loads(d), json.loads(p)) for k, d, p in rows]
+
+    def mark_done(self, run_id: int, name: str) -> int:
+        """Record that `name` completed in this run. Returns the last earlier
+        run that completed it, or 0 if this is the first: the baseline that
+        "gone" and first-time diffs are measured against."""
+        row = self.conn.execute("SELECT last_run FROM assets WHERE kind = '_done' AND key = ?", (name,)).fetchone()
+        self.upsert(run_id, "_done", {name: {}})
+        return row[0] if row else 0
+
+    def not_seen(self, run_id: int, kind: str, since: int) -> list[tuple[str, dict, int]]:
+        """Assets seen in run `since` or later but not in this run: (key, data, last_run)."""
+        rows = self.conn.execute("SELECT key, data, last_run FROM assets WHERE kind = ? AND last_run < ? "
+                                 "AND last_run >= ? ORDER BY key", (kind, run_id, since)).fetchall()
+        return [(k, json.loads(d), last) for k, d, last in rows]
 
     def last_runs(self, kind: str) -> dict[str, int]:
         """key -> the last run that recorded it. Used to order capped stages so

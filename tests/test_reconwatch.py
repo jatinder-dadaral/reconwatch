@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from reconwatch import active, cli, discovery, report, runner  # noqa: E402
+from reconwatch import active, cli, discovery, jsmon, report, runner  # noqa: E402
 from reconwatch.db import DB  # noqa: E402
 from reconwatch.scope import Scope  # noqa: E402
 from reconwatch.targets import Target, load_targets, parse_target  # noqa: E402
@@ -53,12 +53,12 @@ elif name == "dnsx":
                 fh.write(json.dumps({"host": ip, "ptr": ["mail.example.net."]}) + "\n")
         else:
             for h in lines(arg("-l")):
-                if h.startswith("dead."):
+                if h.startswith("dead.") or (h.startswith("api.") and os.environ.get("FAKE_CHANGE")):
                     continue
                 rec = {"host": h, "a": ["10.9.9.9" if h.startswith("wild") else "10.0.0.5"]}
                 if h.startswith("new.") and os.environ.get("FAKE_NEW_IP"):
                     rec["a"] = ["10.0.0.6"]
-                if h.startswith("dangling."):
+                if h.startswith("dangling.") or (h.startswith("crt.") and os.environ.get("FAKE_CHANGE")):
                     rec = {"host": h, "cname": ["gone.herokuapp.com."]}
                 fh.write(json.dumps(rec) + "\n")
 elif name == "nmap":
@@ -67,15 +67,29 @@ elif name == "nmap":
     for ip in ips:
         xml += (f'<host><address addr="{ip}" addrtype="ipv4"/><ports>'
                 '<port protocol="tcp" portid="22"><state state="open"/><service name="ssh" product="OpenSSH" version="9.0"/></port>'
-                '<port protocol="tcp" portid="8080"><state state="open"/><service name="http-proxy"/></port>'
+                + ('' if os.environ.get("FAKE_CHANGE") else
+                   '<port protocol="tcp" portid="8080"><state state="open"/><service name="http-proxy"/></port>') +
                 '<port protocol="tcp" portid="25"><state state="filtered"/></port></ports></host>')
     open(arg("-oX"), "w").write(xml + '<host><address addr="10.0.0.99" addrtype="ipv4"/><ports><port protocol="tcp" portid="1')
+elif name == "httpx-toolkit" and "-hash" in a:
+    import hashlib
+    body = 'fetch("/api/v1/users?id=1");x="/img/logo.png";y="https://cdn.other.org/lib"'
+    if os.environ.get("FAKE_CHANGE"):
+        body += ';z="/api/v2/export";k="AKIAIOSFODNN7EXAMPLE"'
+    store = arg("-store-response-dir") + "/response/h"
+    os.makedirs(store, exist_ok=True)
+    with open(arg("-o"), "w") as fh:
+        for i, u in enumerate(lines(arg("-l"))):
+            open(f"{store}/{i}.txt", "w").write(f"GET / HTTP/1.1\r\nHost: x\r\n\r\nHTTP/1.1 200 OK\r\nServer: x\r\n\r\n{body}\n\n\n{u}\n")
+            fh.write(json.dumps({"url": u, "status_code": 200, "stored_response_path": f"{store}/{i}.txt",
+                                 "hash": {"body_sha256": hashlib.sha256(body.encode()).hexdigest()}}) + "\n")
 elif name == "httpx-toolkit":
     with open(arg("-o"), "w") as fh:
         for i, h in enumerate(lines(arg("-l")) + ["evil.not-the-target.org"]):
-            rec = {"input": h, "url": "https://" + h, "status_code": 403 if "admin" in h else 200,
-                   "title": "<script>alert(1)</script>", "webserver": "nginx", "tech": ["Nginx", "PHP"],
-                   "host_ip": "10.0.0.5"}
+            changed = "admin" in h and os.environ.get("FAKE_CHANGE")
+            rec = {"input": h, "url": "https://" + h, "status_code": 403 if "admin" in h and not changed else 200,
+                   "title": "<script>alert(1)</script>", "webserver": "nginx",
+                   "tech": ["Nginx", "Laravel"] if changed else ["Nginx", "PHP"], "host_ip": "10.0.0.5"}
             if "-screenshot" in a:
                 shots = arg("-store-response-dir") + "/screenshot"
                 os.makedirs(f"{shots}/h{i}", exist_ok=True)
@@ -94,10 +108,18 @@ elif name == "gau":
                                 f"https://www.{d}/view.php?file=a.pdf\nhttps://www.{d}/logo.png\n"
                                 f"https://www.{d}/job/Sales-Associate\nhttps://x.not-the-target.org/a?id=1\n")
 elif name == "katana":
-    open(arg("-o"), "w").write("".join(u.rstrip("/") + "/admin/login\n" for u in lines(arg("-list"))[:1]))
+    open(arg("-o"), "w").write("".join(u.rstrip("/") + "/admin/login\n" + u.rstrip("/") + "/static/app.js?v=3\n"
+                                       for u in lines(arg("-list"))[:1]))
 elif name == "ffuf":
     base = arg("-u").replace("/FUZZ", "")
     json.dump({"results": [{"url": base + "/.env", "status": 200, "length": 10, "words": 2}]}, open(arg("-o"), "w"))
+elif name == "nuclei" and "-update-templates" in a:
+    pass
+elif name == "nuclei" and "takeover" in a:
+    with open(arg("-o"), "w") as fh:
+        for h in lines(arg("-l")):
+            fh.write(json.dumps({"template-id": "dangling-cname", "matched-at": h, "host": h,
+                                 "info": {"name": "Dangling CNAME", "severity": "info"}}) + "\n")
 elif name == "nuclei":
     urls = lines(arg("-l"))
     def rec(tid, sev, at): return json.dumps({"template-id": tid, "matched-at": at, "host": at,
@@ -163,6 +185,19 @@ class ParserTests(unittest.TestCase):
             self.assertIn("auth", tags(path), path)
         for path in ("/job/Sales-Associate", "/presets", "/author/bob", "/blog/unforgotten"):
             self.assertNotIn("auth", tags(path), path)
+
+    def test_javascript_parsing(self):
+        stored = "GET /a.js HTTP/1.1\r\nX-Bug-Bounty: \"/not/an/endpoint\"\r\n\r\nHTTP/1.1 200 OK\r\nA: b\r\n\r\nBODY\n\n\nhttps://a.example.com/a.js\n"
+        self.assertEqual(jsmon.response_body(stored), "BODY")
+        scope = Scope(["example.com", "*.example.com"])
+        body = """a("/api/users/{id}/orders?sort=asc&page=2"); b='/x'; c="/static/main.css"; d="//cdn.x/y";
+                  e=`https://api.example.com/v2/login`; f="https://other.org/v1/"; g="/api/users/{id}/orders?page=9&sort=z" """
+        self.assertEqual(jsmon.find_endpoints(body, scope),
+                         ["/api/users/{id}/orders?page=&sort=", "https://api.example.com/v2/login"])
+        found = dict(jsmon.find_secrets('k="AKIAIOSFODNN7EXAMPLE"; t="ghp_' + "a" * 36 + '"; n="AKIAnotakey"'))
+        self.assertEqual(set(found), {"AWS access key", "GitHub token"})
+        self.assertNotIn("AKIAIOSFODNN7EXAMPLE", found["AWS access key"])
+        self.assertEqual(jsmon.js_key("https://A.example.com/app.js?v=3"), "https://a.example.com/app.js")
 
     def test_classify_url(self):
         shape, tags = active.classify_url("https://A.example.com/view.php?file=x&ID=7")
@@ -272,7 +307,14 @@ class EndToEndTests(unittest.TestCase):
         self.assertNotIn("10.9.9.9", (run_dir / "nmap_targets.txt").read_text())
         # nuclei: sorted by severity, duplicates and out-of-scope matches dropped
         self.assertEqual([(f["severity"], f["template"]) for f in s["findings"]],
-                         [("critical", "exposed-env"), ("medium", "git-config"), ("low", "low-thing")])
+                         [("critical", "exposed-env"), ("medium", "git-config"), ("low", "low-thing"),
+                          ("info", "dangling-cname")])
+        # the takeover pass gets names with a CNAME even though they have no live URL
+        self.assertEqual((run_dir / "takeover_hosts.txt").read_text().split(), ["dangling.example.com"])
+        self.assertIn("nuclei -update-templates", (run_dir / "pipeline.log").read_text())
+        # JavaScript: the crawled file is fetched once, assets and third-party URLs are not endpoints
+        self.assertEqual(s["js"]["endpoints"], ["admin.example.com/api/v1/users?id="])
+        self.assertEqual((s["counts"]["js_files"], s["js"]["secrets"]), (1, []))
         urls = {h["url"]: h for h in s["live"]}
         self.assertIn("https://admin.example.com", urls)
         self.assertNotIn("https://evil.not-the-target.org", urls)
@@ -288,7 +330,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(s["urls"][-1]["tags"], ["admin", "auth"])
         self.assertFalse(any("Associate" in k for k in shapes))
         self.assertFalse(any("not-the-target" in k or "logo.png" in k for k in shapes))
-        self.assertEqual(s["counts"]["urls"], 6)
+        self.assertEqual(s["counts"]["urls"], 7)
         self.assertTrue(all(p["url"].endswith("/.env") for p in s["paths"]) and s["paths"])
         why = {a["item"]: a["why"] for a in s["attention"]}
         self.assertIn("subdomain takeover", why["dangling.example.com"])
@@ -299,6 +341,8 @@ class EndToEndTests(unittest.TestCase):
         log = (run_dir / "pipeline.log").read_text()
         for tool in ("httpx-toolkit", "katana", "whatweb", "ffuf", "nuclei"):
             self.assertRegex(log, rf"{tool} .*-H 'X-Bug-Bounty: tester'")
+        self.assertRegex(log, r"httpx-toolkit .*js_urls.txt.*-H 'X-Bug-Bounty: tester'")
+        self.assertRegex(log, r"nuclei .*takeover_hosts.txt.*-H 'X-Bug-Bounty: tester'")
         page = (run_dir / "report.html").read_text()
         self.assertNotIn("<script>alert(1)</script>", page)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
@@ -344,6 +388,39 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("skipped: no domain targets", output)
         self.assertNotIn("-screenshot", (run_dir / "pipeline.log").read_text())
 
+    def test_changes_and_disappearances_are_reported(self):
+        self.assertEqual(self._run("example.com", "-y")[0], 0)
+        self.assertEqual(self._run("example.com", "-y")[0], 0)
+        self.assertEqual(self._latest()[1]["diff"]["total_new"], 0)
+        with mock.patch.dict(os.environ, {"FAKE_CHANGE": "1"}):
+            code, output = self._run("example.com", "-y")
+        run_dir, s = self._latest()
+        d = s["diff"]
+        groups = {g["label"]: g["items"] for g in d["groups"]}
+        # DNS: a known name stopped resolving, another got a CNAME that leads nowhere
+        self.assertIn("api.example.com: stopped resolving", groups["DNS changes"])
+        self.assertIn("crt.example.com: CNAME none -> gone.herokuapp.com", groups["DNS changes"])
+        self.assertTrue(any(i.startswith("crt.example.com: CNAME to gone.herokuapp.com") for i in d["new"]["attention"]),
+                        d["new"]["attention"])
+        # ports and services that went away
+        self.assertEqual(groups["Ports no longer open"], ["10.0.0.5:8080/tcp"])
+        self.assertEqual(groups["Web services no longer answering"],
+                         ["https://api.example.com", "https://api.example.com:8080",
+                          "https://crt.example.com", "https://crt.example.com:8080"])
+        # a web port found earlier is still probed after nmap stops reporting it
+        self.assertIn("www.example.com:8080", (run_dir / "probe_candidates.txt").read_text().split())
+        # status and technology changes on a known service
+        changed = {c["url"]: c["changes"] for c in d["changed"]}
+        self.assertEqual(changed["https://admin.example.com"], ["status 403 -> 200", "technologies +Laravel, -PHP"])
+        # JavaScript: same file, new content, with a new endpoint and a key in it
+        self.assertEqual(groups["JavaScript files that changed"], ["https://admin.example.com/static/app.js"])
+        self.assertEqual(d["new"]["js_endpoint"], ["admin.example.com/api/v2/export"])
+        self.assertEqual(len(d["new"]["secret"]), 1)
+        page = (run_dir / "report.html").read_text() + (run_dir / "report.md").read_text() + output
+        self.assertIn("AKIAIO...MPLE", page)
+        self.assertNotIn("AKIAIOSFODNN7EXAMPLE", page + (run_dir / "summary.json").read_text())
+        self.assertIn("Ports no longer open (1)", output)
+
     def _logged(self, pattern):
         import re
         return re.findall(pattern, (self._latest()[0] / "pipeline.log").read_text())
@@ -355,7 +432,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertNotIn("dev.example.com", {h["name"] for h in s["hosts"]})
         # screenshots come from the one httpx pass, not from a second tool
         log = (run_dir / "pipeline.log").read_text()
-        self.assertEqual(log.count("/httpx-toolkit "), 1)
+        self.assertEqual(len([l for l in log.splitlines() if "/httpx-toolkit " in l and "probe_candidates" in l]), 1)
         self.assertIn(" -screenshot ", log)
         self.assertEqual(s["counts"]["screenshots"], s["counts"]["live"])
 
