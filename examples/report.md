@@ -1,11 +1,11 @@
 # Recon report: 127.0.0.1
 
-Run #1 started 2026-12-07T11:29:36+05:30, took 639.5 s, profile `full`.
+Run #1 started 2026-12-07T12:38:39+05:30, took 589.6 s, profile `full`.
 
 Targets: 127.0.0.1  
 Scope: 127.0.0.1/32
 
-**0** subdomains (0 resolve), **1** open ports, **1** live web services, **4** URLs (2 interesting endpoints), **7** fuzzed paths.
+**0** subdomains (0 resolve), **1** open ports, **1** live web services, **6** URLs (3 interesting endpoints), **7** fuzzed paths.
 
 ## New since last run
 
@@ -15,12 +15,12 @@ First run for this workspace: everything below is the baseline. Later runs list 
 
 Template matches. Confirm each one by hand before reporting it.
 
-| Severity | Finding | Matched at | Template |
-| --- | --- | --- | --- |
-| high | Codeigniter - .env File Discovery | http://127.0.0.1:8765/.env | codeigniter-env |
-| high | Generic Env File Disclosure | http://127.0.0.1:8765/.env | generic-env |
-| high | Laravel - Sensitive Information Disclosure | http://127.0.0.1:8765/.env | laravel-env |
-| medium | Git Configuration - Detect | http://127.0.0.1:8765/.git/config | git-config |
+| Severity | Finding | Matched at | Template | Reviewed |
+| --- | --- | --- | --- | --- |
+| high | Codeigniter - .env File Discovery | http://127.0.0.1:8765/.env | codeigniter-env |  |
+| high | Generic Env File Disclosure | http://127.0.0.1:8765/.env | generic-env |  |
+| high | Laravel - Sensitive Information Disclosure | http://127.0.0.1:8765/.env | laravel-env |  |
+| medium | Git Configuration - Detect | http://127.0.0.1:8765/.git/config | git-config |  |
 
 ## Worth a manual look
 
@@ -34,15 +34,15 @@ Template matches. Confirm each one by hand before reporting it.
 
 ## Live web services
 
-| URL | Status | Title | Server | Technologies | IP | CDN |
-| --- | --- | --- | --- | --- | --- | --- |
-| http://127.0.0.1:8765 | 200 | Staging Admin Login | SimpleHTTP/0.6 Python/3.14.8 | Python:3.14.8, SimpleHTTP:0.6, HTTPServer[SimpleHTTP/0.6 Python/3.14.8], PasswordField[pass], Python[3.14.8] | 127.0.0.1 |  |
+| URL | Status | Title | Server | Technologies | IP | CDN | First seen |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| http://127.0.0.1:8765 | 200 | Staging Admin Login | SimpleHTTP/0.6 Python/3.14.8 | Python:3.14.8, SimpleHTTP:0.6, HTTPServer[SimpleHTTP/0.6 Python/3.14.8], PasswordField[pass], Python[3.14.8] | 127.0.0.1 |  | 2026-12-07 |
 
 ## Open ports
 
-| IP | Port | Service |
-| --- | --- | --- |
-| 127.0.0.1 | 5432/tcp | postgresql PostgreSQL DB |
+| IP | Port | Service | First seen |
+| --- | --- | --- | --- |
+| 127.0.0.1 | 5432/tcp | postgresql PostgreSQL DB | 2026-12-07 |
 
 ## Interesting endpoints
 
@@ -52,6 +52,7 @@ Parameter and path names that hint at a bug class. These are leads for manual te
 | --- | --- | --- | --- |
 | sqli | http://127.0.0.1:8765/search?q=test | 200 | katana |
 | idor, admin | http://127.0.0.1:8765/internal/admin/export?format=csv&user_id=1 | 404 | katana |
+| api | http://127.0.0.1:8765/api/v1/users | 404 | katana |
 
 ## JavaScript
 
@@ -107,19 +108,19 @@ Parameters these endpoints react to although no collected URL uses them.
 | amass | skipped | no domain targets | 0.0 |
 | crtsh | skipped | no domain targets | 0.0 |
 | alterx | skipped | no domain targets | 0.0 |
-| dnsx | ok | 0 of 0 names resolve, 0 of 1 IPs have reverse DNS | 0.7 |
-| tlsx | ok | 0 certificates read from 2 hosts, 0 new in-scope names | 0.7 |
+| dnsx | ok | 0 of 0 names resolve, 0 of 1 IPs have reverse DNS | 0.8 |
+| tlsx | ok | 0 certificates read from 2 hosts, 0 new in-scope names | 0.9 |
 | naabu | ok | 1 open ports on 1 of 1 IPs | 4.2 |
-| nmap | ok | services identified on 1 ports of 1 IPs | 6.4 |
-| httpx | ok | 1 live web services from 2 candidates | 7.4 |
+| nmap | ok | services identified on 1 ports of 1 IPs | 6.5 |
+| httpx | ok | 1 live web services from 2 candidates | 9.0 |
 | screenshots | ok | 1 screenshots of 1 services | 0.0 |
-| whatweb | ok | fingerprinted 1 of 1 services | 3.2 |
+| whatweb | ok | fingerprinted 1 of 1 services | 1.4 |
 | gau | skipped | no domain targets | 0.0 |
-| katana | ok | 4 in-scope URLs | 14.8 |
-| js | ok | 1 of 1 files read, 2 endpoints, 1 possible secrets | 6.0 |
-| urlcheck | ok | 1 of 2 endpoints still answer | 2.4 |
-| ffuf | ok | 7 paths on 1 of 1 services (common.txt) | 95.1 |
-| arjun | ok | 1 hidden parameters on 1 of 1 endpoints tested (1 candidates) | 2.4 |
-| nuclei-templates | ok | templates are up to date | 2.0 |
-| nuclei | ok | 4 findings on 1 services | 493.3 |
+| katana | ok | 6 in-scope URLs | 12.8 |
+| js | ok | 1 of 1 files read, 2 endpoints, 1 possible secrets | 2.5 |
+| urlcheck | ok | 1 of 3 endpoints still answer | 2.7 |
+| ffuf | ok | 7 paths on 1 of 1 services (common.txt) | 95.2 |
+| arjun | ok | 1 hidden parameters on 1 of 1 endpoints tested (1 candidates) | 3.0 |
+| nuclei-templates | ok | templates are up to date | 1.0 |
+| nuclei | ok | 4 findings on 1 services | 448.7 |
 

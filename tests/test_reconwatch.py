@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from reconwatch import active, cli, discovery, jsmon, report, runner, scopeimport  # noqa: E402
+from reconwatch import active, cli, discovery, export, jsmon, report, runner, scopeimport  # noqa: E402
 from reconwatch.db import DB  # noqa: E402
 from reconwatch.scope import Scope  # noqa: E402
 from reconwatch.targets import Target, load_targets, parse_target  # noqa: E402
@@ -30,6 +30,8 @@ def arg(flag): return a[a.index(flag) + 1]
 def lines(path): return open(path).read().split()
 if "-version" in a:
     sys.stderr.write("[INF] Current Version: v0.0.0-fake\n"); sys.exit(0)
+if os.environ.get("FAKE_FAIL") == name:
+    sys.exit(3)
 if name == "whois":
     print("Domain Name: X\n   Registrar: Fake Registrar Ltd\nUpdated Date:\nName Server: NS1.FAKE.NET\nabuse@fake.net")
 elif name == "subfinder":
@@ -242,6 +244,38 @@ class ParserTests(unittest.TestCase):
         info = discovery.parse_whois("Registrar:\nUpdated Date: 2020\nOrgName:   Example Org\nName Server: NS1.X.NET\n")
         self.assertEqual(info, {"org": "Example Org", "nameservers": ["ns1.x.net"]})
 
+    def test_alert_targets_and_order(self):
+        text = "reconwatch: acme run #3: 2 change(s)\n\nNew subdomains (1):\n  a.example.com"
+        req = cli.webhook_request("https://discord.com/api/webhooks/1/abc", text)
+        self.assertEqual(json.loads(req.data)["content"], text)
+        req = cli.webhook_request("https://api.telegram.org/botTOKEN/sendMessage?chat_id=-42", text)
+        self.assertEqual(req.full_url, "https://api.telegram.org/botTOKEN/sendMessage")
+        self.assertEqual((json.loads(req.data)["chat_id"], json.loads(req.data)["text"]), ("-42", text))
+        for url in ("ntfy+https://push.example.org/recon", "https://ntfy.sh/recon"):
+            req = cli.webhook_request(url, text)
+            self.assertEqual(req.full_url, url.removeprefix("ntfy+"))
+            self.assertEqual(req.get_header("Title"), "reconwatch: acme run #3: 2 change(s)")
+            self.assertEqual(req.data, b"New subdomains (1):\n  a.example.com")
+        # the alert leads with findings, worst first, each with its severity
+        s = {"workspace": "acme", "run_id": 3, "findings": [
+                {"template": "a-low", "matched_at": "https://x", "severity": "low"},
+                {"template": "z-crit", "matched_at": "https://x", "severity": "critical"}],
+             "diff": {"total_new": 3, "changed": [], "groups": [],
+                      "new": {"host": ["n.example.com"], "finding": ["a-low @ https://x", "z-crit @ https://x"]}}}
+        lines = report.diff_text(s).splitlines()
+        self.assertEqual(lines[3:5], ["  [critical] z-crit @ https://x", "  [low] a-low @ https://x"])
+        self.assertLess(lines.index("New nuclei findings (2):"), lines.index("New subdomains (1):"))
+
+    def test_exports_are_safe_to_open(self):
+        scope = Scope(["example.com", "*.example.com", "203.0.113.0/24", "198.51.100.7"], ["admin.example.com"])
+        burp = export.burp_scope(scope)["target"]["scope"]
+        self.assertEqual([r["host"] for r in burp["include"]],
+                         [r"^example\.com$", r"^.+\.example\.com$", "203.0.113.0/24", "198.51.100.7"])
+        self.assertEqual([r["host"] for r in burp["exclude"]], [r"^admin\.example\.com$"])
+        # a page title that is a spreadsheet formula must not run when the CSV is opened
+        self.assertEqual(export._cell('=HYPERLINK("http://evil","x")'), "'=HYPERLINK(\"http://evil\",\"x\")")
+        self.assertEqual((export._cell(["a", "b"]), export._cell(None), export._cell(200)), ("a, b", "", "200"))
+
     def test_scope_import(self):
         for text, want in (("https://App.Example.com/", ("app.example.com", False)), ("*.example.com", ("*.example.com", False)),
                            ("203.0.113.0/24", ("203.0.113.0/24", False)), ("203.0.113.7", ("203.0.113.7", False)),
@@ -449,6 +483,27 @@ class EndToEndTests(unittest.TestCase):
         self.assertRegex(log, r"httpx-toolkit .*js_urls.txt.*-H 'X-Bug-Bounty: tester'")
         self.assertRegex(log, r"nuclei .*takeover_hosts.txt.*-H 'X-Bug-Bounty: tester'")
         page = (run_dir / "report.html").read_text()
+        # per-host view: one card holds a host's services, ports, findings and leads; plus a gallery
+        cards = {c["name"]: c for c in report.host_view(s)}
+        www = cards["www.example.com"]
+        self.assertEqual(([h["url"] for h in www["services"]], [p["port"] for p in www["ports"]]),
+                         (["https://www.example.com", "https://www.example.com:8080"], [22, 8080]))
+        self.assertEqual(len(www["urls"]), 2)
+        self.assertEqual([p["url"] for p in www["params"]], ["https://www.example.com/view.php"])
+        self.assertEqual([a["item"] for a in cards["dangling.example.com"]["attention"]], ["dangling.example.com"])
+        self.assertNotIn("dead.example.com", cards)          # nothing on it, so no card
+        self.assertTrue(report.host_view(s)[0]["findings"])  # hosts with findings come first
+        for marker in ('<details class="host"', 'class="gallery"', 'th class="sort"', 'class="tf"'):
+            self.assertIn(marker, page, marker)
+        # exports: a Burp scope and CSV tables
+        burp = json.loads((run_dir / "export" / "burp_scope.json").read_text())["target"]["scope"]
+        self.assertEqual([r["host"] for r in burp["include"]], [r"^example\.com$", r"^.+\.example\.com$"])
+        import csv
+        rows = list(csv.DictReader((run_dir / "export" / "services.csv").read_text().splitlines()))
+        self.assertEqual(len(rows), len(s["live"]))
+        self.assertEqual(rows[0]["title"], "<script>alert(1)</script>")
+        self.assertEqual(len((run_dir / "export" / "findings.csv").read_text().splitlines()), 5)
+        self.assertEqual(s["hosts"][0]["first_seen"], s["started"][:10])
         self.assertNotIn("<script>alert(1)</script>", page)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
         self.assertNotIn("<b>desc</b>", page)
@@ -535,6 +590,50 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("AKIAIO...MPLE", page)
         self.assertNotIn("AKIAIOSFODNN7EXAMPLE", page + (run_dir / "summary.json").read_text())
         self.assertIn("Ports no longer open (1)", output)
+        # history: every reported change is kept as an event, per run
+        runs = {r["run"]: r for r in s["history"]["runs"]}
+        self.assertEqual((runs[1]["new"], runs[2]["new"], runs[3]["gone"]), (0, 0, 5))
+        self.assertGreater(runs[3]["changed"], 2)
+        events = {(e["kind"], e["key"], e["event"]): e["detail"] for e in s["history"]["events"]}
+        self.assertEqual(events[("host", "api.example.com", "changed")], "stopped resolving")
+        self.assertEqual(events[("http", "https://admin.example.com", "changed")],
+                         "status 403 -> 200; technologies +Laravel, -PHP")
+        self.assertIn(("port", "10.0.0.5:8080/tcp", "gone"), events)
+        self.assertIn("## History", (run_dir / "report.md").read_text())
+        self.assertIn("<h2>History</h2>", (run_dir / "report.html").read_text())
+
+    def test_reviewed_items_move_out_of_the_way(self):
+        full = ("example.com", "-y", "-p", "full", "--ffuf-hosts", "50")
+        self.assertEqual(self._run(*full)[0], 0)
+        code, output = self._run("example.com", "--reviewed", "dangling.example.com", "--reviewed",
+                                 "https://admin.example.com/.env", "--reviewed", "nothing.example.com")
+        self.assertEqual(code, 1)                      # one of the three matched nothing
+        self.assertIn("no item or finding matches 'nothing.example.com'", output)
+        self.assertEqual(self._run(*full)[0], 0)
+        run_dir, s = self._latest()
+        state = {a["item"]: a["reviewed"] for a in s["attention"]}
+        self.assertTrue(state["dangling.example.com"] and state["https://admin.example.com/.env"])
+        self.assertFalse(state["https://admin.example.com"])
+        # an item also matches the findings on it; other findings are untouched
+        self.assertEqual({f["template"] for f in s["findings"] if f["reviewed"]}, {"exposed-env", "dangling-cname"})
+        self.assertIn("2 more were marked as reviewed", (run_dir / "report.md").read_text())
+        self.assertIn("2 reviewed</summary>", (run_dir / "report.html").read_text())
+        self.assertEqual(self._run("-n", "example.com", "--unreviewed", "dangling.example.com")[0], 0)
+        self._run("example.com", "-y")
+        self.assertFalse({a["item"]: a["reviewed"] for a in self._latest()[1]["attention"]}["dangling.example.com"])
+        self.assertEqual(self._run("-n", "nosuch", "--reviewed", "x")[0], 1)
+
+    def test_a_failed_run_raises_an_alert(self):
+        sent = []
+        with mock.patch.object(cli, "notify", lambda url, text: sent.append(text) or "sent"):
+            self.assertEqual(self._run("example.com", "-y", "--webhook", "https://hooks.example.org/x")[0], 0)
+            self.assertEqual(sent, [])                 # first run, nothing failed: no message
+            with mock.patch.dict(os.environ, {"FAKE_FAIL": "whatweb", "FAKE_EXTRA": "1"}):
+                code, output = self._run("example.com", "-y", "--webhook", "https://hooks.example.org/x")
+        self.assertEqual(code, 1)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("run #2 had failing stages: whatweb", sent[0])
+        self.assertIn("New subdomains (1)", sent[0])
 
     def _logged(self, pattern):
         import re

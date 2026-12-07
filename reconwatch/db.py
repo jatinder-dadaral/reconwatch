@@ -33,6 +33,14 @@ CREATE TABLE IF NOT EXISTS assets (
     PRIMARY KEY (kind, key)
 );
 CREATE INDEX IF NOT EXISTS assets_first ON assets (first_run, kind);
+CREATE TABLE IF NOT EXISTS events (
+    run_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    event TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS events_run ON events (run_id);
 """
 
 
@@ -112,6 +120,44 @@ class DB:
         """key -> stored data for every asset of a kind."""
         return {k: json.loads(d) for k, d in
                 self.conn.execute("SELECT key, data FROM assets WHERE kind = ?", (kind,)).fetchall()}
+
+    def delete(self, kind: str, keys: list[str]) -> None:
+        self.conn.executemany("DELETE FROM assets WHERE kind = ? AND key = ?", [(kind, k) for k in keys])
+        self.conn.commit()
+
+    def last_run_id(self) -> int:
+        return self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM runs").fetchone()[0]
+
+    def first_seen(self, kind: str) -> dict[str, str]:
+        """key -> date of the run that first recorded it."""
+        return {k: (started or "")[:10] for k, started in self.conn.execute(
+            "SELECT a.key, r.started FROM assets a JOIN runs r ON r.id = a.first_run WHERE a.kind = ?", (kind,))}
+
+    # The assets table keeps one previous state per asset. The events table
+    # keeps every change ever reported, which is what a timeline needs.
+    def add_events(self, run_id: int, rows: list[tuple[str, str, str, str]]) -> None:
+        """rows: (kind, key, event, detail), event being new, changed or gone."""
+        self.conn.execute("DELETE FROM events WHERE run_id = ?", (run_id,))
+        self.conn.executemany("INSERT INTO events (run_id, kind, key, event, detail) VALUES (?, ?, ?, ?, ?)",
+                              [(run_id, *row) for row in rows])
+        self.conn.commit()
+
+    def timeline(self, limit: int = 20) -> list[dict]:
+        """The most recent runs, newest first, with how many events each produced."""
+        runs = self.conn.execute("SELECT id, started, profile FROM runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        counts: dict[int, dict[str, int]] = {}
+        for run_id, event, n in self.conn.execute("SELECT run_id, event, COUNT(*) FROM events GROUP BY run_id, event"):
+            counts.setdefault(run_id, {})[event] = n
+        return [{"run": i, "started": started, "profile": profile, **{e: counts.get(i, {}).get(e, 0)
+                                                                      for e in ("new", "changed", "gone")}}
+                for i, started, profile in runs]
+
+    def events(self, limit: int = 300) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT e.run_id, r.started, e.kind, e.key, e.event, e.detail FROM events e JOIN runs r ON r.id = e.run_id "
+            "ORDER BY e.run_id DESC, e.rowid LIMIT ?", (limit,)).fetchall()
+        return [{"run": run, "date": (started or "")[:10], "kind": kind, "key": key, "event": event, "detail": detail}
+                for run, started, kind, key, event, detail in rows]
 
     def first_runs(self, kind: str) -> dict[str, int]:
         return dict(self.conn.execute("SELECT key, first_run FROM assets WHERE kind = ?", (kind,)).fetchall())

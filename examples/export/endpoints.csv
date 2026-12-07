@@ -1,0 +1,4 @@
+endpoint,tags,example,status,sources
+http://127.0.0.1:8765/search?q=,sqli,http://127.0.0.1:8765/search?q=test,200,katana
+http://127.0.0.1:8765/internal/admin/export?format=&user_id=,"idor, admin",http://127.0.0.1:8765/internal/admin/export?format=csv&user_id=1,404,katana
+http://127.0.0.1:8765/api/v1/users,api,http://127.0.0.1:8765/api/v1/users,404,katana

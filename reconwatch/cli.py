@@ -10,11 +10,12 @@ import signal
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, active, discovery, jsmon, report, runner, scopeimport
+from . import __version__, active, discovery, export, jsmon, report, runner, scopeimport
 from .context import ALL_STAGES, EXTERNAL_TOOLS, NO_TARGET_TRAFFIC, PROFILES, Ctx
 from .db import DB
 from .runner import say
@@ -84,7 +85,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="js: most JavaScript files to fetch per run (default: 300)")
     p.add_argument("--nuclei-timeout", type=int, default=60, metavar="MIN", help="nuclei: stop after MIN minutes")
     p.add_argument("--webhook", default=os.environ.get("RECONWATCH_WEBHOOK", ""), metavar="URL",
-                   help="Discord/Slack webhook that receives what is new (or set RECONWATCH_WEBHOOK)")
+                   help="where to post what is new and failed runs: a Discord or Slack webhook, a Telegram "
+                        "sendMessage URL with ?chat_id=, or ntfy+https://ntfy.sh/TOPIC (or set RECONWATCH_WEBHOOK)")
+    p.add_argument("--reviewed", action="append", default=[], metavar="ITEM",
+                   help="mark a 'worth a manual look' item or a finding as reviewed and exit; give the URL, host "
+                        "or port as the report shows it (repeatable; needs the target or -n)")
+    p.add_argument("--unreviewed", action="append", default=[], metavar="ITEM", help="undo --reviewed and exit")
     p.add_argument("--doctor", action="store_true", help="show which tools are installed and exit")
     p.add_argument("--version", action="version", version=f"reconwatch {__version__}")
     return p
@@ -142,11 +148,55 @@ def _confirm(targets: list[str]) -> bool:
         return False
 
 
+def webhook_request(webhook: str, text: str) -> urllib.request.Request:
+    """The HTTP request that delivers `text` to a Discord, Slack, Telegram or ntfy target."""
+    host = urllib.parse.urlsplit(webhook.removeprefix("ntfy+")).hostname or ""
+    if webhook.startswith("ntfy+") or host.startswith("ntfy."):
+        # ntfy: plain text body, the first line as the notification title.
+        title, _, rest = text.partition("\n")
+        return urllib.request.Request(
+            webhook.removeprefix("ntfy+"), data=(rest.strip() or title)[:3900].encode(),
+            headers={"Title": title.encode("ascii", "replace").decode()[:200], "User-Agent": "reconwatch"})
+    if host == "api.telegram.org":
+        # https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>
+        parts = urllib.parse.urlsplit(webhook)
+        chat = urllib.parse.parse_qs(parts.query).get("chat_id", [""])[0]
+        payload = {"chat_id": chat, "text": text[:4000], "disable_web_page_preview": True}
+        webhook = urllib.parse.urlunsplit(parts._replace(query=""))
+    else:
+        payload = {"content": text[:1900], "text": text[:1900]}      # Discord reads `content`, Slack `text`
+    return urllib.request.Request(webhook, data=json.dumps(payload).encode(),
+                                  headers={"Content-Type": "application/json", "User-Agent": "reconwatch"})
+
+
+def triage(workspace: Path, mark: list[str], unmark: list[str]) -> int:
+    """--reviewed / --unreviewed: keep a checked item out of the way in later reports."""
+    if not (workspace / "recon.db").is_file():
+        say(f"error: no workspace at {workspace}; give the same target or -n NAME as in the runs")
+        return 1
+    db = DB(workspace / "recon.db")
+    known = list(db.data("attention")) + list(db.data("finding"))
+    code = 0
+    for item, add in [(i, True) for i in mark] + [(i, False) for i in unmark]:
+        # "item: why" for things worth a look, "template @ url" for findings.
+        keys = [k for k in known if k == item or k.startswith(item + ": ") or k.endswith(" @ " + item)]
+        if not keys:
+            say(f"  no item or finding matches {item!r}; copy it from the report's Item or Matched at column")
+            code = 1
+        elif add:
+            db.upsert(db.last_run_id(), "reviewed", {k: {} for k in keys})
+        else:
+            db.delete("reviewed", keys)
+        for k in keys:
+            say(f"  {'reviewed' if add else 'not reviewed'}: {k}")
+    db.close()
+    say("The next run's report shows the change.")
+    return code
+
+
 def notify(webhook: str, text: str) -> str:
-    """Post the diff to a Discord (`content`) or Slack (`text`) webhook."""
-    body = json.dumps({"content": text[:1900], "text": text[:1900]}).encode()
-    req = urllib.request.Request(webhook, data=body, headers={"Content-Type": "application/json",
-                                                              "User-Agent": "reconwatch"})
+    """Post the diff or a failure notice to the webhook."""
+    req = webhook_request(webhook, text)
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             return f"sent (HTTP {resp.status})"
@@ -168,6 +218,16 @@ def main(argv: list[str] | None = None) -> int:
         return doctor()
     if args.import_scope:
         return scopeimport.run(args.import_scope, say)
+    if args.reviewed or args.unreviewed:
+        name = args.name or (args.targets[0] if args.targets else "")
+        if not name:
+            parser.error("--reviewed needs the workspace: give the target or -n NAME")
+        if not args.name:
+            try:
+                name = load_targets(args.targets[:1], None)[0].value
+            except (ValueError, IndexError) as exc:
+                parser.error(str(exc))
+        return triage(Path(args.output) / re.sub(r"[^A-Za-z0-9._-]", "_", name), args.reviewed, args.unreviewed)
 
     # ---- validate input --------------------------------------------------
     if not args.targets and not args.list:
@@ -195,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     for h in args.header:
         if not HEADER_RE.match(h):
             parser.error(f"invalid --header {h!r}; expected 'Name: value'")
-    if args.webhook and not args.webhook.lower().startswith("https://"):
+    if args.webhook and not args.webhook.lower().removeprefix("ntfy+").startswith("https://"):
         parser.error("--webhook must be an https:// URL")
 
     domains = list(dict.fromkeys(t.value for t in targets if t.kind == "domain"))
@@ -279,6 +339,7 @@ def main(argv: list[str] | None = None) -> int:
         "duration_seconds": round(time.monotonic() - t0, 1), "interrupted": interrupted,
     })
     paths = report.write_reports(outdir, summary)
+    export.write_exports(outdir, summary, scope)
     latest = workspace / "latest"
     try:
         if latest.is_symlink() or latest.exists():
@@ -301,13 +362,23 @@ def main(argv: list[str] | None = None) -> int:
         say(f"  changes    : {d['total_new']} since the last run")
         if d["total_new"]:
             say("\n" + report.diff_text(summary))
-            if args.webhook:
-                say(f"  webhook    : {notify(args.webhook, report.diff_text(summary))}")
     say(f"  report     : {paths['html']}")
     say(f"               {paths['markdown']}")
+    say(f"  exports    : {outdir / 'export'} (Burp scope, CSV)")
     db.close()
 
     failed = [st["name"] for st in ctx.stage_log if st["status"].startswith("failed")]
     if failed:
         say(f"  warning    : {', '.join(failed)} did not finish cleanly; see {ctx.log}")
+    if args.webhook:
+        # A monitor that breaks silently looks the same as one with nothing to
+        # report, so a run that did not finish cleanly raises an alert too.
+        parts = []
+        if failed or interrupted:
+            problem = "was interrupted" if interrupted else f"had failing stages: {', '.join(failed)}"
+            parts.append(f"reconwatch: {label} run #{run_id} {problem}. Results may be incomplete.")
+        if not d["first_run"] and d["total_new"]:
+            parts.append(report.diff_text(summary))
+        if parts:
+            say(f"  webhook    : {notify(args.webhook, chr(10).join(parts))}")
     return 130 if interrupted else (1 if failed else 0)

@@ -82,7 +82,7 @@ python3 -m reconwatch example.com --only subfinder,dnsx,httpx
 ```
 
 Run the same command again later and the report opens with "New since last
-run" (see [What a later run reports](#what-a-later-run-reports)). For daily monitoring, add a cron entry and a Discord or Slack webhook:
+run" (see [What a later run reports](#what-a-later-run-reports)). For daily monitoring, add a cron entry and a webhook (Discord, Slack, Telegram or ntfy):
 
 ```cron
 0 6 * * * cd /path/to/reconwatch && RECONWATCH_WEBHOOK=https://discord.com/api/webhooks/... python3 -m reconwatch example.com -y --scope scope.txt >> cron.log 2>&1
@@ -145,6 +145,61 @@ A stage that was skipped, interrupted or timed out never produces "gone"
 entries: only a completed pass can show that something is missing. The same
 list goes to the webhook.
 
+### The report
+
+`report.html` is one self-contained page (light and dark mode):
+
+- **New since last run** first, then nuclei findings and "Worth a manual look".
+- **By host:** one collapsible card per host with its addresses, screenshot,
+  services, ports, findings, leads, endpoints, hidden parameters and fuzzed
+  paths together. Hosts with open findings come first; names with nothing on
+  them get no card.
+- The same data **by type** in tables. Click a column heading to sort; the box
+  at the top filters every table, and longer tables have their own filter.
+- **Screenshots** as a gallery.
+- **History:** what each run reported and the recent events. Every change is
+  stored, so an asset's past stays available after the diff has moved on.
+  Services, ports and subdomains show the date they were first seen.
+
+### Triage
+
+Once you have checked an item, mark it and it stops asking for attention:
+
+```bash
+python3 -m reconwatch example.com --reviewed https://app.example.com/.env
+python3 -m reconwatch -n acme --reviewed dangling.example.com --reviewed 203.0.113.7:6379/tcp
+python3 -m reconwatch -n acme --unreviewed dangling.example.com
+```
+
+Give the item as the report shows it (the Item or "Matched at" column). It
+covers the "Worth a manual look" entries and nuclei findings on that item.
+Reviewed items move to a collapsed list from the next run on. An entry whose
+reason changes (a 403 that becomes a 500) counts as a new item and comes back.
+
+### Exports
+
+Each run writes `export/` next to the report:
+
+- `burp_scope.json`: the scope for Burp Suite (Target > Scope > Load), with
+  includes and exclusions.
+- `hosts.csv`, `services.csv`, `ports.csv`, `endpoints.csv`, `findings.csv`.
+  Cells that would be read as a formula are defused, since titles and banners
+  come from the target.
+
+### Alerts
+
+`--webhook` (or `RECONWATCH_WEBHOOK`) takes any of:
+
+| Target | URL |
+| --- | --- |
+| Discord, Slack | the webhook URL |
+| Telegram | `https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<ID>` |
+| ntfy | `https://ntfy.sh/<topic>`, or `ntfy+https://your.server/<topic>` for a self-hosted one |
+
+The message leads with new nuclei findings, worst severity first. A run that
+is interrupted or has a failing stage sends an alert too, so a broken cron job
+does not look like a quiet day.
+
 ### New assets first
 
 The port scan, ffuf, arjun, the JavaScript fetch and the liveness check are
@@ -197,7 +252,8 @@ list.
 | `--nuclei-severity LIST`, `--nuclei-templates PATH` | low to critical, all | nuclei selection |
 | `--no-template-update` | | Scan with the installed nuclei templates as they are |
 | `--js-max N` | 300 | Most JavaScript files fetched per run |
-| `--webhook URL` | `$RECONWATCH_WEBHOOK` | Where to post what is new |
+| `--webhook URL` | `$RECONWATCH_WEBHOOK` | Where to post what is new and failed runs (Discord, Slack, Telegram, ntfy) |
+| `--reviewed ITEM`, `--unreviewed ITEM` | | Mark an item as checked, or undo it, and exit |
 
 `python3 -m reconwatch -h` lists the rest.
 
@@ -209,6 +265,7 @@ data/<workspace>/
   latest -> runs/<timestamp>   newest run
   runs/<timestamp>/
     report.html  report.md     the report (light and dark mode)
+    export/                    burp_scope.json and CSV tables
     summary.json               everything in machine-readable form
     pipeline.log               exact commands run and each tool's stderr
     hosts_all.txt  hosts_resolved.txt  live_urls.txt  urls_all.txt
@@ -234,8 +291,9 @@ python3 -m reconwatch 127.0.0.1:8765 -y -p full       # terminal 2
 | `reconwatch/discovery.py` | whois, subdomain sources, permutations, DNS, certificate names, networks |
 | `reconwatch/active.py` | Port scan, probing and screenshots, whatweb, URL collection and tagging, liveness, ffuf, arjun, nuclei |
 | `reconwatch/jsmon.py` | Fetching JavaScript, endpoint and secret extraction |
-| `reconwatch/db.py` | SQLite state used for the run-to-run diff |
-| `reconwatch/report.py` | Diff, "worth a manual look" heuristics, Markdown and HTML |
+| `reconwatch/db.py` | SQLite state used for the run-to-run diff, and the event history |
+| `reconwatch/report.py` | Diff, "worth a manual look" heuristics, per-host view, Markdown and HTML |
+| `reconwatch/export.py` | Burp scope and CSV files |
 
 Design decisions worth being able to explain:
 
@@ -249,7 +307,8 @@ Design decisions worth being able to explain:
   links, otherwise a target with a `<script>` title would get XSS in your report.
 - **State makes it a monitor, not a scanner.** One generic `assets` table with
   `first_run` and `last_run`; "new" is simply `first_run = this run`, and
-  "gone" is `last_run` older than the last completed pass.
+  "gone" is `last_run` older than the last completed pass. An `events` table
+  keeps every reported change for the history.
 - **Secrets are not copied around.** A key found in a script is shown as its
   first and last characters only, in the report, the JSON and the webhook.
 - **DNS results get a second opinion.** Public resolvers drop bulk queries on
@@ -290,6 +349,9 @@ The suite uses fake versions of every tool, so it needs no network.
   quoted paths. It does not unpack source maps or follow dynamic imports, and
   a bundle whose file name changes on every deploy shows up through its new
   endpoints, not as a "changed file".
+- The report is a static file: sorting and filtering work in the page, but
+  marking something as reviewed is a command, and shows from the next run.
+  History starts with the first run made by a version that records events.
 - Disappeared subdomains are reported when they stop resolving, not when a
   passive source stops listing them. ffuf paths that go away are not reported.
 - ffuf, arjun and the port scan are capped (`--ffuf-hosts`, `--arjun-urls`, `--max-ips`) to keep runs polite;

@@ -1,0 +1,5 @@
+severity,name,matched_at,template,reviewed
+high,Codeigniter - .env File Discovery,http://127.0.0.1:8765/.env,codeigniter-env,False
+high,Generic Env File Disclosure,http://127.0.0.1:8765/.env,generic-env,False
+high,Laravel - Sensitive Information Disclosure,http://127.0.0.1:8765/.env,laravel-env,False
+medium,Git Configuration - Detect,http://127.0.0.1:8765/.git/config,git-config,False

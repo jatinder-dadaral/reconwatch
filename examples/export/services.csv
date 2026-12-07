@@ -1,0 +1,2 @@
+url,status,title,server,technologies,ip,cdn,first_seen
+http://127.0.0.1:8765,200,Staging Admin Login,SimpleHTTP/0.6 Python/3.14.8,"Python:3.14.8, SimpleHTTP:0.6, HTTPServer[SimpleHTTP/0.6 Python/3.14.8], PasswordField[pass], Python[3.14.8]",127.0.0.1,,2026-12-07

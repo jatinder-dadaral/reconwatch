@@ -1,0 +1,15 @@
+{
+  "target": {
+    "scope": {
+      "advanced_mode": true,
+      "include": [
+        {
+          "enabled": true,
+          "host": "127.0.0.1",
+          "protocol": "any"
+        }
+      ],
+      "exclude": []
+    }
+  }
+}
