@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __version__, active, discovery, export, gitosint, jsmon, report, runner, scopeimport
-from .context import ALL_STAGES, EXTERNAL_TOOLS, NO_TARGET_TRAFFIC, PROFILES, Ctx
+from .context import ALL_STAGES, EXTERNAL_TOOLS, GITHUB, NO_TARGET_TRAFFIC, PROFILES, Ctx
 from .db import DB
 from .runner import say
 from .scope import Scope
@@ -355,15 +355,26 @@ def main(argv: list[str] | None = None) -> int:
         return triage(Path(args.output) / re.sub(r"[^A-Za-z0-9._-]", "_", name), args.reviewed, args.unreviewed)
 
     # ---- validate input --------------------------------------------------
+    enabled = _stages(args.only, parser) or set(PROFILES[args.profile])
+    enabled -= _stages(args.skip, parser)
+    if not enabled:
+        parser.error("no stages left to run")
+    # GitHub OSINT sends no traffic to a target and can stand alone: scanning an
+    # org's repos for leaks needs no domain. Allow a target-less run only when
+    # GitHub OSINT is the only thing enabled and an --github org is given.
+    github_only = bool(args.github) and enabled <= set(GITHUB)
     if not args.targets and not args.list:
-        parser.error("give at least one target or --list FILE")
+        if enabled <= set(GITHUB) and not args.github:
+            parser.error("a GitHub-only run needs --github ORG")
+        if not github_only:
+            parser.error("give at least one target or --list FILE")
     if args.list and not Path(args.list).is_file():
         parser.error(f"list file not found: {args.list}")
     try:
         targets = load_targets(args.targets, args.list)
     except ValueError as exc:
         parser.error(str(exc))
-    if not targets:
+    if not targets and not github_only:
         parser.error("no targets found in the input")
     for name in ("rate_limit", "threads", "top_ports", "max_ips", "amass_timeout", "crawl_depth", "ffuf_hosts",
                  "js_max", "port_rate", "url_probe_max", "arjun_urls", "github_repos", "github_timeout"):
@@ -401,12 +412,14 @@ def main(argv: list[str] | None = None) -> int:
     if out_of_scope:
         parser.error(f"target(s) outside the scope: {', '.join(out_of_scope[:5])}")
 
-    enabled = _stages(args.only, parser) or set(PROFILES[args.profile])
-    enabled -= _stages(args.skip, parser)
-    if not enabled:
-        parser.error("no stages left to run")
-
-    label = args.name or (Path(args.list).stem if args.list and not args.targets else targets[0].value)
+    if args.name:
+        label = args.name
+    elif args.list and not args.targets:
+        label = Path(args.list).stem
+    elif targets:
+        label = targets[0].value
+    else:
+        label = args.github[0]   # a GitHub-only run is named after its first org
     label = re.sub(r"[^A-Za-z0-9._-]", "_", label)
 
     say(f"reconwatch {__version__}")

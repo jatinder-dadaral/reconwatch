@@ -297,6 +297,18 @@ that fall inside your scope are added to the run and resolved like any other
 discovery; out-of-scope ones are dropped. Verified live secrets are flagged for
 manual follow-up in the report.
 
+Because it never touches a target, it can also run on its own, with no domain
+at all — handy when you just want to sweep an organisation's repositories for
+leaks:
+
+```
+reconwatch --only github --github example-inc --github-repos 30
+```
+
+The workspace is then named after the first org. Secrets and buckets are
+reported in full; hostname and URL harvesting needs a scope, so pass `--scope`
+if you also want in-scope hosts pulled out of the code.
+
 This stage never sends a request to the target — only to GitHub — so it runs
 without the authorisation prompt. Secrets are always shown shortened
 (`first6…last4`), never written in full to the report, JSON or webhook. Set

@@ -891,6 +891,28 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("[github] skipped", output)
         self.assertEqual(self._latest()[1]["github"]["repos"], 0)
 
+    def test_github_only_run_needs_no_target(self):
+        repos = [
+            {"full_name": "acme/web", "clone_url": "https://github.com/acme/web.git",
+             "pushed_at": "2026-02-02T00:00:00Z", "fork": False, "archived": False, "size": 10,
+             "html_url": "https://github.com/acme/web"},
+        ]
+        with mock.patch.object(gitosint, "fetch_repos", lambda org, token="": (list(repos), "")):
+            code, output = self._run("--only", "github", "--github", "acme")   # no target given
+            self.assertEqual(code, 0, output)
+        run_dir, s = self._latest(workspace="acme")   # workspace is named after the org
+        self.assertEqual(s["github"]["repos"], 1)
+        # a verified secret in the org's code is still found without any target
+        self.assertTrue(any(x["verified"] for x in s["github"]["secrets"]))
+
+    def test_github_only_without_an_org_is_rejected(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self._run("--only", "github")
+
+    def test_no_target_and_no_github_is_rejected(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self._run("-p", "passive")
+
     def test_wildcard_only_scope_accepts_the_domain_as_a_seed(self):
         scope = Path(self.tmp.name) / "scope.txt"
         scope.write_text("*.example.com\n")
