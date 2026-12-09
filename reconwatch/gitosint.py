@@ -132,7 +132,10 @@ def scan_tree(root: Path, scope) -> dict:
                 buckets.setdefault(m.group(1).lower(), {"kind": kind, "file": rel})
         for m in URL.finditer(body):
             u = m.group(0).rstrip(".,);'\"")
-            host = (urlsplit(u).hostname or "").lower()
+            try:
+                host = (urlsplit(u).hostname or "").lower()
+            except ValueError:
+                continue   # a string the URL regex matched but urlsplit rejects (e.g. a bad IPv6 literal)
             if host and scope.allows(u):
                 urls.setdefault(u, {"file": rel})
                 hosts.add(host)

@@ -398,6 +398,19 @@ class RealOutputTests(unittest.TestCase):
         self.assertEqual({f["detector"] for f in found}, {"generic-api-key", "aws-access-token"})
         self.assertTrue(all(f["file"] == "config.py" for f in found))
 
+    def test_scan_tree_survives_a_malformed_url(self):
+        # A string the URL regex matches but urlsplit rejects (bad IPv6 literal)
+        # must not crash the scan; the valid URL alongside it is still found.
+        import tempfile
+
+        from reconwatch.scope import Scope
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "code.py").write_text(
+                'BAD = "http://[fe80::1::2]/x"\nGOOD = "https://api.example.com/v1"\n')
+            tree = gitosint.scan_tree(Path(d), Scope(["example.com", "*.example.com"]))
+        self.assertIn("https://api.example.com/v1", tree["urls"])
+        self.assertIn("api.example.com", tree["hosts"])
+
 
 class DBTests(unittest.TestCase):
     def test_new_and_changed(self):
