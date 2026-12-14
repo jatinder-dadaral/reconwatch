@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -597,6 +598,16 @@ class EndToEndTests(unittest.TestCase):
         self.assertTrue(report.host_view(s)[0]["findings"])  # hosts with findings come first
         for marker in ('<details class="host"', 'class="gallery"', 'th class="sort"', 'class="tf"'):
             self.assertIn(marker, page, marker)
+        # one tab per non-empty section, each nav entry carrying the section's count
+        nav = dict(re.findall(r'<a href="#([a-z]+)"><span>.*?</span>(?:<span class="n" data-n="(\d+)")?', page))
+        self.assertEqual(set(nav), {"overview", "findings", "leads", "hosts", "web", "ports", "js", "infra", "history"})
+        self.assertEqual(nav["findings"], str(len(s["findings"])))
+        self.assertEqual(nav["web"], str(len(s["live"])))
+        self.assertNotIn("github", nav)                      # no --github: no empty tab
+        for sid in nav:
+            self.assertIn(f'<section class="tab" id="{sid}">', page)
+        # self-contained: nothing loaded from elsewhere
+        self.assertNotRegex(page, r"<(script|link|img)[^>]+(src|href)=\"https?:")
         # exports: a Burp scope and CSV tables
         burp = json.loads((run_dir / "export" / "burp_scope.json").read_text())["target"]["scope"]
         self.assertEqual([r["host"] for r in burp["include"]], [r"^example\.com$", r"^.+\.example\.com$"])
@@ -987,6 +998,9 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(s["github"]["repos"], 1)
         # a verified secret in the org's code is still found without any target
         self.assertTrue(any(x["verified"] for x in s["github"]["secrets"]))
+        # only the tabs that apply: the verified secret is a lead, and makes no fake host card
+        page = (run_dir / "report.html").read_text()
+        self.assertEqual(re.findall(r'<section class="tab" id="([a-z]+)">', page), ["overview", "leads", "github", "history"])
 
     def test_github_only_without_an_org_is_rejected(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):

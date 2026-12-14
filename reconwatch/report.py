@@ -17,7 +17,7 @@ from urllib.parse import quote
 from . import __version__
 from .active import DEAD, HTTP_TRACKED, PATH_TAGS, TAG_ORDER
 from .context import Ctx
-from .targets import hostname_of
+from .targets import hostname_of, is_hostname, is_ip
 
 SEVERITY_ORDER = ["critical", "high", "medium", "low", "info", "unknown"]
 DIFF_KINDS = [("finding", "nuclei findings"), ("secret", "possible secrets in JavaScript"),
@@ -292,7 +292,9 @@ def host_view(s: dict) -> list[dict]:
                               ("paths", s["paths"], "url"), ("secrets", s["js"]["secrets"], "file")):
         for item in items:
             name = hostname_of(item[field]) or item[field]
-            if name in cards or key in ("findings", "attention"):
+            # Findings and manual-look items make a card of their own, but only
+            # for a real host: "AWS in acme/web" (a GitHub secret) is not one.
+            if name in cards or (key in ("findings", "attention") and (is_hostname(name) or is_ip(name))):
                 card(name)[key].append(item)
     keep = [c for c in cards.values() if c["services"] or c["ports"] or c["findings"] or c["attention"]]
     rank = {sev: i for i, sev in enumerate(SEVERITY_ORDER)}
@@ -441,26 +443,46 @@ def render_markdown(s: dict) -> str:
 CSS = """
 :root{--bg:#fff;--fg:#1c1e21;--muted:#62676d;--line:#dfe2e6;--card:#f5f6f8;--accent:#0b62d6;--new:#0a7a3d}
 @media(prefers-color-scheme:dark){:root{--bg:#15171a;--fg:#e4e6ea;--muted:#9aa0a8;--line:#30343a;--card:#1e2126;--accent:#6aa9ff;--new:#4cc38a}}
-*{box-sizing:border-box}body{margin:0 auto;max-width:1200px;padding:24px;background:var(--bg);color:var(--fg);
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
 font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 8px;padding-bottom:4px;border-bottom:1px solid var(--line)}
+.top{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 20px;
+display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px}
+.top h1{font-size:18px;margin:0}.top .meta{flex:1 1 260px}.scope{word-break:break-word}
+.layout{display:flex;align-items:flex-start}
+nav{position:sticky;top:var(--top,60px);flex:none;width:240px;padding:12px 8px;max-height:calc(100vh - var(--top,60px));overflow:auto}
+nav a{display:flex;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:6px;color:var(--fg)}
+nav a:hover{background:var(--card);text-decoration:none}nav a.on{background:var(--accent);color:#fff}
+nav a.miss{opacity:.4}nav .n{color:var(--muted);font-size:12px}nav a.on .n,nav a.on .plus{color:#fff}
+.plus{color:var(--new);font-size:12px;font-weight:600;margin-left:6px}
+main{flex:1;min-width:0;max-width:1240px;padding:0 24px 48px}
+.js section.tab{display:none}.js section.tab.on{display:block}
+h2{font-size:17px;margin:20px 0 8px;padding-bottom:4px;border-bottom:1px solid var(--line)}
+h3.sub{font-size:14px;margin:22px 0 6px}
 .meta,.note{color:var(--muted);font-size:13px}.warn{color:#c2410c;font-weight:600}
-.cards{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0}.card{background:var(--card);border-radius:8px;padding:10px 16px;min-width:120px}
+.cards{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0}
+.card{background:var(--card);border-radius:8px;padding:10px 16px;min-width:130px;color:var(--fg)}
+a.card:hover{text-decoration:none;outline:1px solid var(--accent)}
 .card b{display:block;font-size:22px}.card span{color:var(--muted);font-size:12px}
 .wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}
-th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);vertical-align:top;word-break:break-word}
+th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:break-word}
+td a{overflow-wrap:anywhere}section.tab{scroll-margin-top:var(--top,60px)}
 th{color:var(--muted);font-weight:600;white-space:nowrap}a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+tr.f,tr.p{display:none}
 .tag{display:inline-block;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:0 8px;margin:0 4px 2px 0;font-size:12px}
 .new{color:var(--new);font-weight:600}
 .sev{display:inline-block;white-space:nowrap;border-radius:4px;padding:0 8px;font-size:12px;font-weight:600;color:#fff;background:#6b7280}
 .sev.critical{background:#9f1239}.sev.high{background:#c2410c}.sev.medium{background:#a16207}.sev.low{background:#1d6fb8}
-#filter{width:100%;max-width:420px;padding:7px 10px;margin:4px 0 0;border:1px solid var(--line);border-radius:6px;
+.sevs{display:flex;flex-wrap:wrap;gap:8px 16px}
+#filter{flex:0 1 380px;padding:7px 10px;border:1px solid var(--line);border-radius:6px;
 background:var(--bg);color:var(--fg);font:inherit}ul{margin:4px 0 12px;padding-left:20px}
 img.shot{width:160px;border:1px solid var(--line);border-radius:4px;display:block}
 details{margin:8px 0}summary{cursor:pointer;color:var(--muted)}
 th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--fg)}th.asc:after{content:" \\25B2"}th.desc:after{content:" \\25BC"}
 input.tf{display:block;width:240px;padding:4px 8px;margin:0 0 4px;border:1px solid var(--line);border-radius:6px;
 background:var(--bg);color:var(--fg);font:inherit;font-size:12px}
+.pager{display:flex;align-items:center;gap:10px;margin:6px 0 14px;font-size:12px;color:var(--muted)}
+.pager button{padding:3px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);
+font:inherit;cursor:pointer}.pager button:disabled{opacity:.4;cursor:default}
 .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
 .gallery figure{margin:0;background:var(--card);border-radius:8px;padding:8px;font-size:12px;word-break:break-all}
 .gallery img{width:100%;border:1px solid var(--line);border-radius:4px;display:block;margin-bottom:6px}
@@ -468,36 +490,115 @@ details.host{border:1px solid var(--line);border-radius:8px;padding:6px 12px}det
 details.host>summary{color:var(--fg);font-weight:600}details.host h3{font-size:13px;margin:12px 0 4px;color:var(--muted)}
 details.host img.shot{width:260px;margin:8px 0}.count{font-weight:400;color:var(--muted);margin-left:8px;font-size:12px}
 .done{opacity:.55}
+@media(max-width:800px){.layout{display:block}nav{position:static;width:auto;max-height:none;display:flex;
+overflow-x:auto;padding:6px;border-bottom:1px solid var(--line)}nav a{white-space:nowrap}main{padding:0 12px 32px}
+.top{position:static}}
+@media print{nav,#filter,.pager,input.tf{display:none}.top{position:static}.layout{display:block}
+.js section.tab{display:block}tr.p:not(.f){display:table-row}}
 """
 
 
-# Static script, no target data. A row is shown when it contains both the
-# page-wide filter text and its own table's filter text; clicking a column
-# heading sorts by it (numbers as numbers), clicking again reverses.
+# Static script, no target data. Sections show one at a time, chosen by the
+# URL hash so the back button and copied links work. A row is shown when it
+# contains both the page-wide search text and its own table's filter text;
+# matching rows are shown 50 at a time. While searching, each tab's count
+# becomes its number of matches. Clicking a column heading sorts by it
+# (numbers as numbers), clicking again reverses.
 FILTER_JS = """
-var page = document.getElementById('filter');
+document.documentElement.classList.add('js');
+var PAGE = 50;
+var search = document.getElementById('filter');
+var tabs = Array.prototype.slice.call(document.querySelectorAll('section.tab'));
+function show(id) {
+  var cur = tabs.some(function (s) { return s.id === id; }) ? id : (tabs[0] && tabs[0].id);
+  tabs.forEach(function (s) { s.classList.toggle('on', s.id === cur); });
+  document.querySelectorAll('nav a').forEach(function (a) {
+    a.classList.toggle('on', a.getAttribute('href') === '#' + cur);
+  });
+}
+function route() { show(location.hash.slice(1)); window.scrollTo(0, 0); }
+function measure() {
+  document.documentElement.style.setProperty('--top', document.querySelector('.top').offsetHeight + 'px');
+}
+window.addEventListener('hashchange', route);
+window.addEventListener('resize', measure);
+window.addEventListener('load', function () { window.scrollTo(0, 0); });
+function paginate(table) {
+  var rows = Array.prototype.filter.call(table.tBodies[0].rows, function (tr) { return !tr.classList.contains('f'); });
+  var pages = Math.max(1, Math.ceil(rows.length / PAGE));
+  var p = Math.max(0, Math.min(table.page || 0, pages - 1));
+  table.page = p;
+  rows.forEach(function (tr, i) { tr.classList.toggle('p', i < p * PAGE || i >= (p + 1) * PAGE); });
+  var bar = table.pager;
+  if (!bar) return;
+  bar.style.display = rows.length > PAGE ? '' : 'none';
+  bar.children[1].textContent = 'showing ' + (p * PAGE + 1) + '\\u2013' + Math.min(rows.length, (p + 1) * PAGE)
+    + ' of ' + rows.length;
+  bar.children[0].disabled = p === 0;
+  bar.children[2].disabled = p >= pages - 1;
+}
+document.querySelectorAll('table').forEach(function (table) {
+  if (table.tBodies[0].rows.length <= PAGE) return;
+  var bar = document.createElement('div');
+  bar.className = 'pager';
+  ['\\u2039 Prev', '', 'Next \\u203a'].forEach(function (label, i) {
+    var el = document.createElement(i === 1 ? 'span' : 'button');
+    el.textContent = label;
+    if (i !== 1) {
+      el.type = 'button';
+      el.addEventListener('click', function () { table.page += i ? 1 : -1; paginate(table); });
+    }
+    bar.appendChild(el);
+  });
+  table.parentNode.parentNode.insertBefore(bar, table.parentNode.nextSibling);
+  table.pager = bar;
+});
 function apply() {
-  var q = page.value.toLowerCase();
+  var q = search.value.toLowerCase();
+  var hits = {};
+  function hit(el) { var s = el.closest('section.tab'); if (s) hits[s.id] = (hits[s.id] || 0) + 1; }
   document.querySelectorAll('table').forEach(function (table) {
     var box = table.parentNode.previousElementSibling;
     var own = box && box.className === 'tf' ? box.value.toLowerCase() : '';
-    table.querySelectorAll('tbody tr').forEach(function (tr) {
+    var inCard = table.closest('details.host');
+    Array.prototype.forEach.call(table.tBodies[0].rows, function (tr) {
       var text = tr.textContent.toLowerCase();
-      tr.style.display = text.indexOf(q) === -1 || text.indexOf(own) === -1 ? 'none' : '';
+      var miss = text.indexOf(q) === -1 || text.indexOf(own) === -1;
+      tr.classList.toggle('f', miss);
+      if (q && !miss && !inCard) hit(tr);
     });
+    table.page = 0;
+    paginate(table);
   });
-  if (q) document.querySelectorAll('details').forEach(function (d) { d.open = true; });
+  document.querySelectorAll('details.host').forEach(function (d) {
+    var miss = q && d.textContent.toLowerCase().indexOf(q) === -1;
+    d.style.display = miss ? 'none' : '';
+    if (q && !miss) { d.open = true; hit(d); }
+  });
+  if (q) document.querySelectorAll('details:not(.host)').forEach(function (d) { d.open = true; });
+  document.querySelectorAll('nav a').forEach(function (a) {
+    var id = a.getAttribute('href').slice(1), n = a.querySelector('.n');
+    if (n) n.textContent = q ? (hits[id] || 0) : n.getAttribute('data-n');
+    a.classList.toggle('miss', !!q && !hits[id]);
+  });
+  var cur = document.querySelector('section.tab.on');
+  // The overview only samples each list, so a search started there moves on
+  // to the first tab with matches; so does one whose tab has none.
+  if (q && cur && (cur.id === 'overview' || !hits[cur.id])) {
+    var first = tabs.filter(function (s) { return s.id !== 'overview' && hits[s.id]; })[0];
+    if (first) { history.replaceState(null, '', '#' + first.id); show(first.id); }
+  }
 }
-page.addEventListener('input', apply);
+search.addEventListener('input', apply);
 document.querySelectorAll('input.tf').forEach(function (box) { box.addEventListener('input', apply); });
 document.querySelectorAll('th.sort').forEach(function (th) {
   th.addEventListener('click', function () {
-    var body = th.closest('table').querySelector('tbody');
+    var table = th.closest('table'), body = table.tBodies[0];
     var col = Array.prototype.indexOf.call(th.parentNode.children, th);
     var down = th.classList.contains('asc');
     th.parentNode.querySelectorAll('th').forEach(function (o) { o.classList.remove('asc', 'desc'); });
     th.classList.add(down ? 'desc' : 'asc');
-    var rows = Array.prototype.slice.call(body.children);
+    var rows = Array.prototype.slice.call(body.rows);
     rows.sort(function (a, b) {
       var x = a.children[col].textContent.trim(), y = b.children[col].textContent.trim();
       var n = parseFloat(x), m = parseFloat(y);
@@ -505,8 +606,13 @@ document.querySelectorAll('th.sort').forEach(function (th) {
       return down ? -r : r;
     });
     rows.forEach(function (tr) { body.appendChild(tr); });
+    table.page = 0;
+    paginate(table);
   });
 });
+measure();
+route();
+apply();
 """
 
 
@@ -593,26 +699,43 @@ def _host_card(c: dict, opened: bool = False) -> str:
 
 MAX_HOST_CARDS = 300
 
+# Which tab a kind of new asset is shown in, for the "+N" next to the tab.
+NEW_TAB = {"finding": "findings", "attention": "leads", "url": "leads", "param": "leads", "path": "leads",
+           "host": "infra", "network": "infra", "port": "ports", "http": "web", "secret": "js",
+           "js_endpoint": "js", "git_secret": "github", "repo": "github", "bucket": "github"}
+TAB_TITLES = {"findings": "Findings", "leads": "Leads", "hosts": "Hosts", "web": "Web", "ports": "Ports",
+              "js": "JavaScript", "github": "GitHub", "infra": "Infrastructure", "history": "History"}
 
-def render_html(s: dict) -> str:
+
+def _sub(title: str) -> str:
+    return f'<h3 class="sub">{_e(title)}</h3>'
+
+
+def _overview(s: dict, tab_ids: set[str]) -> str:
     c, d = s["counts"], s["diff"]
-    P = [f"<h1>Recon report: {_e(s['workspace'])}</h1>",
-         f'<div class="meta">Run #{_e(s["run_id"])} &middot; started {_e(s["started"])} &middot; '
-         f'{_e(s["duration_seconds"])} s &middot; profile {_e(s["profile"])} &middot; reconwatch {_e(s["version"])}</div>',
-         f'<div class="meta">Targets: {_e(", ".join(s["targets"]))}<br>Scope: {_e(s["scope"])}</div>']
-    if s["interrupted"]:
-        P.append('<p class="warn">This run was interrupted. Results are partial.</p>')
-    cards = [("subdomains", "Subdomains"), ("resolved", "Resolving"), ("open_ports", "Open ports"),
-             ("live", "Live web services"), ("urls", "URLs collected"), ("interesting_urls", "Interesting endpoints"),
-             ("paths", "Fuzzed paths"), ("findings", "nuclei findings")]
-    P.append('<div class="cards">' + "".join(
-        f'<div class="card"><b>{_e(c[k])}</b><span>{_e(label)}</span></div>' for k, label in cards) + "</div>")
+    scope = s["scope"] or "none"
+    rules = scope.split(", ")
+    P = [f'<p class="meta">Targets: {_e(", ".join(s["targets"]) or "none")}<br>'
+         + (f'Scope: {_e(scope)}</p>' if len(scope) <= 200 else
+            f'</p><details><summary>Scope ({len(rules)} rules)</summary><p class="meta scope">{_e(scope)}</p></details>')]
+    cards = [("findings", "nuclei findings", "findings"), ("subdomains", "Subdomains", "infra"),
+             ("resolved", "Resolving", "infra"), ("open_ports", "Open ports", "ports"),
+             ("live", "Live web services", "web"), ("urls", "URLs collected", "leads"),
+             ("interesting_urls", "Interesting endpoints", "leads"), ("paths", "Fuzzed paths", "leads"),
+             ("repos", "GitHub repositories", "github"), ("git_secrets", "Secrets in GitHub", "github"),
+             ("buckets", "Buckets in code", "github")]
+    P.append('<div class="cards">')
+    for key, label, tab in cards:
+        value = c.get(key, 0)
+        if not value and key != "findings":
+            continue
+        inner = f"<b>{_e(value)}</b><span>{_e(label)}</span>"
+        P.append(f'<a class="card" href="#{tab}">{inner}</a>' if tab in tab_ids else f'<div class="card">{inner}</div>')
+    P.append("</div>")
 
-    P.append('<input id="filter" type="search" placeholder="Filter all tables (host, status, tag, technology...)" '
-             'aria-label="Filter all tables">')
-    P.append("<h2>New since last run</h2>")
+    P.append(_sub("New since last run"))
     if d["first_run"]:
-        P.append('<p class="note">First run for this workspace: everything below is the baseline. '
+        P.append('<p class="note">First run for this workspace: everything in this report is the baseline. '
                  "Later runs list only what changed.</p>")
     elif not d["total_new"]:
         P.append('<p class="note">Nothing new.</p>')
@@ -620,26 +743,44 @@ def render_html(s: dict) -> str:
         for kind, label in DIFF_KINDS:
             items = d["new"].get(kind, [])
             if items:
+                tab = NEW_TAB.get(kind)
+                more = (f'<li class="note">and {len(items) - 10} more'
+                        + (f', see <a href="#{tab}">{_e(TAB_TITLES[tab])}</a>' if tab in tab_ids else "")
+                        + "</li>") if len(items) > 10 else ""
                 P.append(f'<p class="new">New {_e(label)} ({len(items)})</p><ul>'
-                         + "".join(f"<li>{_link(i)}</li>" for i in items[:100]) + "</ul>")
+                         + "".join(f"<li>{_link(i)}</li>" for i in items[:10]) + more + "</ul>")
         if d["changed"]:
             P.append('<p class="new">Changed web services</p>' + _table(["URL", "What changed"], [
                 [_link(x["url"]), _e("; ".join(x["changes"]))] for x in d["changed"]]))
         for g in d["groups"]:
+            more = f'<li class="note">and {len(g["items"]) - 10} more</li>' if len(g["items"]) > 10 else ""
             P.append(f'<p class="new">{_e(g["label"])} ({len(g["items"])})</p><ul>'
-                     + "".join(f"<li>{_link(i)}</li>" for i in g["items"][:100]) + "</ul>")
+                     + "".join(f"<li>{_link(i)}</li>" for i in g["items"][:10]) + more + "</ul>")
 
-    if s["findings"]:
-        P.append('<h2>Findings (nuclei)</h2><p class="note">Template matches. Confirm each one by hand before '
-                 "reporting it.</p>" + _table(["Severity", "Finding", "Matched at", "Template"], [
-                     [_sev(f),
-                      _e(f["name"]) + (f'<div class="note">{_e(f["description"][:300])}</div>' if f["description"] else ""),
-                      _link(f["matched_at"]), _e(f["template"]) + (" (reviewed)" if f.get("reviewed") else "")]
-                     for f in sorted(s["findings"], key=lambda f: bool(f.get("reviewed")))]))
+    open_findings = [f for f in s["findings"] if not f.get("reviewed")]
+    if open_findings:
+        by_sev = {sev: sum(1 for f in open_findings if f["severity"] == sev) for sev in SEVERITY_ORDER}
+        P.append(_sub("Findings by severity") + '<div class="sevs">' + "".join(
+            f'<a href="#findings">{_sev({"severity": sev})} {n}</a>' for sev, n in by_sev.items() if n) + "</div>")
+    todo = [a for a in s["attention"] if not a.get("reviewed")]
+    if todo:
+        P.append(_sub("Worth a manual look") + _table(["Item", "Why"], [[_link(a["item"]), _e(a["why"])]
+                                                                       for a in todo[:10]]))
+        if len(todo) > 10:
+            P.append(f'<p class="note"><a href="#leads">All {len(todo)} in Leads</a></p>')
+    trouble = [st for st in s["stages"] if st["status"] not in ("ok", "skipped")]
+    if trouble:
+        P.append(_sub("Stages that did not finish") + _table(["Tool", "Status", "Detail"], [
+            [_e(st["name"]), _e(st["status"]), _e(st["detail"])] for st in trouble]))
+    return "".join(P)
+
+
+def _leads(s: dict) -> str:
+    P = []
     todo = [a for a in s["attention"] if not a.get("reviewed")]
     done = [a for a in s["attention"] if a.get("reviewed")]
     if s["attention"]:
-        P.append("<h2>Worth a manual look</h2>")
+        P.append(_sub("Worth a manual look"))
         if todo:
             P.append(_table(["Item", "Why"], [[_link(a["item"]), _e(a["why"])] for a in todo]))
         P.append('<p class="note">Checked one? <code>python3 -m reconwatch -n '
@@ -647,112 +788,195 @@ def render_html(s: dict) -> str:
         if done:
             P.append(f'<details class="done"><summary>{len(done)} reviewed</summary>' + _table(
                 ["Item", "Why"], [[_link(a["item"]), _e(a["why"])] for a in done]) + "</details>")
-    cards = host_view(s)
-    if cards:
-        P.append('<h2>By host</h2><p class="note">Everything known about one host in one place: services, ports, '
-                 "findings and leads. Most interesting first; the tables below hold the same data by type.</p>")
-        P += [_host_card(c, opened=len(cards) <= 3) for c in cards[:MAX_HOST_CARDS]]
-        if len(cards) > MAX_HOST_CARDS:
-            P.append(f'<p class="note">{len(cards) - MAX_HOST_CARDS} more hosts are in the tables below.</p>')
-    if s["live"]:
-        rows = []
-        for h in s["live"]:
-            url = _link(h["url"]) + (f'<div class="note">&rarr; {_e(h["final_url"])}</div>' if h["final_url"] else "")
-            rows.append([url, _e(h["status"]), _e(h["title"]), _e(h["webserver"]),
-                         _tags(dict.fromkeys(h["tech"] + h["whatweb"])),
-                         _e(h["ip"]) + (f' <span class="tag">{_e(h["cdn"])}</span>' if h["cdn"] else ""),
-                         _e(h.get("first_seen", ""))])
-        P.append("<h2>Live web services</h2>" + _table(
-            ["URL", "Status", "Title", "Server", "Technologies", "IP", "First seen"], rows))
-    shots = [h for h in s["live"] if h["screenshot"]]
-    if shots:
-        P.append(f'<h2>Screenshots</h2><details{" open" if len(shots) <= 60 else ""}><summary>{len(shots)} pages'
-                 '</summary><div class="gallery">' + "".join(
-                     f'<figure>{_shot(h["screenshot"])}<figcaption>{_link(h["url"])}<br>{_e(h["status"])} '
-                     f'{_e(h["title"][:80])}</figcaption></figure>' for h in shots) + "</div></details>")
-    if s["ports"]:
-        P.append("<h2>Open ports</h2>" + _table(["IP", "Port", "Service", "First seen"], [
-            [_e(p["ip"]), _e(f"{p['port']}/{p['proto']}"), _e(_service(p)), _e(p.get("first_seen", ""))]
-            for p in s["ports"]]))
     if s["urls"]:
-        P.append('<h2>Interesting endpoints</h2><p class="note">Parameter and path names that hint at a bug class. '
-                 "These are leads for manual testing, not findings.</p>" + _table(
+        P.append(_sub("Interesting endpoints") + '<p class="note">Parameter and path names that hint at a bug '
+                 "class. These are leads for manual testing, not findings.</p>" + _table(
                      ["Tags", "Example URL", "Status", "Sources"],
                      [[_tags(u["tags"]), _link(u["example"]), _e(_status(u)), _e(", ".join(u["sources"]))]
                       for u in s["urls"][:MAX_URLS]]))
         if len(s["urls"]) > MAX_URLS:
             P.append(f'<p class="note">{len(s["urls"]) - MAX_URLS} more in summary.json.</p>')
-    if s["js"]["files"]:
-        P.append(f'<h2>JavaScript</h2><p class="note">{_e(s["js"]["files"])} files read, '
-                 f'{len(s["js"]["endpoints"])} endpoints found in them.</p>')
-        if s["js"]["secrets"]:
-            P.append('<p class="note">Possible secrets, shown shortened. Open the file to confirm before '
-                     "reporting.</p>" + _table(["Type", "Value", "File"], [
-                         [_e(x["type"]), _e(x["value"]), _link(x["file"])] for x in s["js"]["secrets"]]))
-        if s["js"]["endpoints"]:
-            P.append(f"<details><summary>{len(s['js']['endpoints'])} endpoints</summary>" + _table(
-                ["Endpoint"], [[_e(e)] for e in s["js"]["endpoints"][:MAX_URLS]]) + "</details>")
-    g = s["github"]
-    if g["repos"]:
-        P.append(f'<h2>GitHub OSINT</h2><p class="note">{_e(g["repos"])} public repositories, {_e(g["scanned"])} '
-                 f'scanned: {len(g["secrets"])} possible secrets ({_e(g["verified"])} verified), '
-                 f'{len(g["buckets"])} buckets, {len(g["urls"])} in-scope URLs.'
-                 + (f' {_e(g["hidden"])} likely false positives (lockfile checksums, image data, example keys) '
-                    'left out; the scanners\' ones are listed under github.noise in summary.json.'
-                    if g.get("hidden") else "") + '</p>')
-        if g["secrets"]:
-            P.append('<p class="note">Secrets are shown shortened. Verify, then rotate and report before anything '
-                     "else.</p>" + _table(["Detector", "Value", "Verified", "Where"], [
-                         [_e(x["detector"]), _e(x["value"]),
-                          '<span class="sev high">verified</span>' if x["verified"] else "",
-                          _link(x["link"]) if x.get("link") else _e(f"{x['repo']}:{x['file']}")] for x in g["secrets"]]))
-        if g["buckets"]:
-            P.append('<p class="note">Cloud storage buckets referenced in code; check each for public access.</p>'
-                     + _table(["Bucket", "Kind", "Repo", "File"], [
-                         [_e(b["name"]), _e(b["kind"]), _e(b["repo"]), _e(b["file"])] for b in g["buckets"]]))
-        if g["urls"]:
-            P.append(f"<details><summary>{len(g['urls'])} in-scope URLs found in code</summary>" + _table(
-                ["URL", "Repo"], [[_link(u["url"]), _e(u["repo"])] for u in g["urls"][:MAX_URLS]]) + "</details>")
     if s["params"]:
-        P.append('<h2>Hidden parameters (arjun)</h2><p class="note">Parameters these endpoints react to although '
-                 "no collected URL uses them.</p>" + _table(["URL", "Parameters", "Hints"], [
+        P.append(_sub("Hidden parameters (arjun)") + '<p class="note">Parameters these endpoints react to '
+                 "although no collected URL uses them.</p>" + _table(["URL", "Parameters", "Hints"], [
                      [_link(p["url"]), _tags(p["params"]), _tags(p["tags"])] for p in s["params"]]))
     if s["paths"]:
-        P.append("<h2>Content discovery (ffuf)</h2>" + _table(["URL", "Status", "Length"], [
+        P.append(_sub("Content discovery (ffuf)") + _table(["URL", "Status", "Length"], [
             [_link(p["url"]), _e(p["status"]), _e(p["length"])] for p in s["paths"]]))
+    return "".join(P)
+
+
+def _web(s: dict) -> str:
+    P = []
+    shots = [h for h in s["live"] if h["screenshot"]]
+    if shots:
+        P.append(f'<details{" open" if len(shots) <= 12 else ""}><summary>{len(shots)} screenshots</summary>'
+                 '<div class="gallery">' + "".join(
+                     f'<figure>{_shot(h["screenshot"])}<figcaption>{_link(h["url"])}<br>{_e(h["status"])} '
+                     f'{_e(h["title"][:80])}</figcaption></figure>' for h in shots) + "</div></details>")
+    rows = []
+    for h in s["live"]:
+        url = _link(h["url"]) + (f'<div class="note">&rarr; {_e(h["final_url"])}</div>' if h["final_url"] else "")
+        rows.append([url, _e(h["status"]), _e(h["title"]), _e(h["webserver"]),
+                     _tags(dict.fromkeys(h["tech"] + h["whatweb"])),
+                     _e(h["ip"]) + (f' <span class="tag">{_e(h["cdn"])}</span>' if h["cdn"] else ""),
+                     _e(h.get("first_seen", ""))])
+    P.append(_table(["URL", "Status", "Title", "Server", "Technologies", "IP", "First seen"], rows))
+    return "".join(P)
+
+
+def _javascript(s: dict) -> str:
+    P = [f'<p class="note">{_e(s["js"]["files"])} files read, {len(s["js"]["endpoints"])} endpoints found '
+         "in them.</p>"]
+    if s["js"]["secrets"]:
+        P.append(_sub("Possible secrets") + '<p class="note">Shown shortened. Open the file to confirm before '
+                 "reporting.</p>" + _table(["Type", "Value", "File"], [
+                     [_e(x["type"]), _e(x["value"]), _link(x["file"])] for x in s["js"]["secrets"]]))
+    if s["js"]["endpoints"]:
+        P.append(_sub("Endpoints") + _table(["Endpoint"], [[_e(e)] for e in s["js"]["endpoints"][:MAX_URLS]]))
+    return "".join(P)
+
+
+def _github(s: dict) -> str:
+    g = s["github"]
+    P = [f'<p class="note">{_e(g["repos"])} public repositories, {_e(g["scanned"])} '
+         f'scanned: {len(g["secrets"])} possible secrets ({_e(g["verified"])} verified), '
+         f'{len(g["buckets"])} buckets, {len(g["urls"])} in-scope URLs.'
+         + (f' {_e(g["hidden"])} likely false positives (lockfile checksums, image data, example keys) '
+            'left out; the scanners\' ones are listed under github.noise in summary.json.'
+            if g.get("hidden") else "") + '</p>']
+    if g["secrets"]:
+        P.append(_sub("Possible secrets") + '<p class="note">Shown shortened. Verify, then rotate and report '
+                 "before anything else.</p>" + _table(["Detector", "Value", "Verified", "Where"], [
+                     [_e(x["detector"]), _e(x["value"]),
+                      '<span class="sev high">verified</span>' if x["verified"] else "",
+                      _link(x["link"]) if x.get("link") else _e(f"{x['repo']}:{x['file']}")] for x in g["secrets"]]))
+    if g["buckets"]:
+        P.append(_sub("Cloud storage buckets") + '<p class="note">Referenced in code; check each for public '
+                 "access.</p>" + _table(["Bucket", "Kind", "Repo", "File"], [
+                     [_e(b["name"]), _e(b["kind"]), _e(b["repo"]), _e(b["file"])] for b in g["buckets"]]))
+    if g["urls"]:
+        P.append(_sub("In-scope URLs found in code") + _table(
+            ["URL", "Repo"], [[_link(u["url"]), _e(u["repo"])] for u in g["urls"][:MAX_URLS]]))
+    return "".join(P)
+
+
+def _infra(s: dict) -> str:
+    P = []
+    if s["hosts"]:
+        P.append(_sub("All subdomains") + _table(
+            ["Name", "IPs", "CNAME", "CDN", "Found by", "First seen"],
+            [[_e(h["name"]) + (' <span class="tag">wildcard</span>' if h["wildcard"] else ""), _e(", ".join(h["ips"])),
+              _e(", ".join(h["cname"])), _e(h["cdn"]), _tags(h["sources"]), _e(h.get("first_seen", ""))]
+             for h in s["hosts"]]))
     if s["networks"]:
-        P.append(f'<h2>Networks</h2><p class="note">{_e(NETWORK_NOTE)}</p>' + _table(
+        P.append(_sub("Networks") + f'<p class="note">{_e(NETWORK_NOTE)}</p>' + _table(
             ["ASN", "Name", "Target addresses in it", "Announces"],
             [[_e(n["asn"]), _e(n["name"]),
               _e(", ".join(n["ips"][:10]) + (f" and {len(n['ips']) - 10} more" if len(n["ips"]) > 10 else "")),
               _e(_prefixes(n))] for n in s["networks"]]))
     if s["whois"]:
-        P.append("<h2>Whois</h2>" + _table(["Subject", "Field", "Value"], [
+        P.append(_sub("Whois") + _table(["Subject", "Field", "Value"], [
             [_e(subject), _e(k), _e(", ".join(v) if isinstance(v, list) else v)]
             for subject, info in s["whois"].items() for k, v in info.items()]))
     if s["reverse_dns"]:
-        P.append("<h2>Reverse DNS</h2>" + _table(["IP", "Names"], [
+        P.append(_sub("Reverse DNS") + _table(["IP", "Names"], [
             [_e(ip), _e(", ".join(names))] for ip, names in s["reverse_dns"].items()]))
-    if s["hosts"]:
-        P.append(f"<h2>All subdomains</h2><details><summary>{len(s['hosts'])} names</summary>" + _table(
-            ["Name", "IPs", "CNAME", "CDN", "Found by", "First seen"],
-            [[_e(h["name"]) + (' <span class="tag">wildcard</span>' if h["wildcard"] else ""), _e(", ".join(h["ips"])),
-              _e(", ".join(h["cname"])), _e(h["cdn"]), _tags(h["sources"]), _e(h.get("first_seen", ""))]
-             for h in s["hosts"]]) + "</details>")
+    return "".join(P)
+
+
+def _history(s: dict) -> str:
+    P = []
     runs, events = _history_rows(s)
     if len(runs) > 1:
-        P.append('<h2>History</h2><p class="note">What each run reported. The events list keeps every change, '
-                 "so an asset's past is still here after the diff has moved on.</p>"
+        P.append('<p class="note">What each run reported. The events list keeps every change, so an asset\'s '
+                 "past is still here after the diff has moved on.</p>"
                  + _table(["Run", "Started", "Profile", "New", "Changed", "Gone"], [[_e(c) for c in r] for r in runs]))
         if events:
-            P.append(f"<details><summary>{len(events)} most recent events</summary>" + _table(
-                ["Run", "Date", "Event", "What", "Asset"], [[_e(c) for c in e] for e in events]) + "</details>")
-    P.append("<h2>Stages</h2>" + _table(["Tool", "Status", "Detail", "Seconds"], [
+            P.append(_sub("Recent events") + _table(
+                ["Run", "Date", "Event", "What", "Asset"], [[_e(c) for c in e] for e in events]))
+    P.append(_sub("Stages") + _table(["Tool", "Status", "Detail", "Seconds"], [
         [_e(st["name"]), _e(st["status"]), _e(st["detail"]), _e(st["seconds"])] for st in s["stages"]]))
+    return "".join(P)
+
+
+def render_html(s: dict) -> str:
+    """One page with a tab per section. Every section is in the HTML; the
+    script shows one at a time, and without it (or when printing) they stack."""
+    d = s["diff"]
+    new = {}
+    if not d["first_run"]:
+        for kind, items in d["new"].items():
+            if NEW_TAB.get(kind):
+                new[NEW_TAB[kind]] = new.get(NEW_TAB[kind], 0) + len(items)
+        if d["changed"]:
+            new["web"] = new.get("web", 0) + len(d["changed"])
+    hosts = host_view(s)
+    g = s["github"]
+    todo = [a for a in s["attention"] if not a.get("reviewed")]
+    runs, _ = _history_rows(s)
+
+    # (id, nav title, heading, count or None, body). Built lazily: a section
+    # that would be empty is left out of both the nav and the page.
+    sections: list[tuple[str, str, str, int | None, str]] = []
+
+    def add(sid: str, count: int | None, body, heading: str = "") -> None:
+        sections.append((sid, TAB_TITLES[sid], heading or TAB_TITLES[sid], count, body()))
+
+    if s["findings"]:
+        add("findings", len(s["findings"]), lambda: (
+            '<p class="note">nuclei template matches. Confirm each one by hand before reporting it.</p>' + _table(
+                ["Severity", "Finding", "Matched at", "Template"], [
+                    [_sev(f),
+                     _e(f["name"]) + (f'<div class="note">{_e(f["description"][:300])}</div>' if f["description"] else ""),
+                     _link(f["matched_at"]), _e(f["template"]) + (" (reviewed)" if f.get("reviewed") else "")]
+                    for f in sorted(s["findings"], key=lambda f: bool(f.get("reviewed")))])), "Findings (nuclei)")
+    if s["attention"] or s["urls"] or s["params"] or s["paths"]:
+        add("leads", len(todo) + len(s["urls"]) + len(s["params"]) + len(s["paths"]), lambda: _leads(s))
+    if hosts:
+        add("hosts", len(hosts), lambda: (
+            '<p class="note">Everything known about one host in one place: services, ports, findings and leads. '
+            "Most interesting first.</p>"
+            + "".join(_host_card(c, opened=len(hosts) <= 3) for c in hosts[:MAX_HOST_CARDS])
+            + (f'<p class="note">{len(hosts) - MAX_HOST_CARDS} more hosts are listed under '
+               '<a href="#infra">Infrastructure</a>.</p>' if len(hosts) > MAX_HOST_CARDS else "")), "By host")
+    if s["live"]:
+        add("web", len(s["live"]), lambda: _web(s), "Live web services")
+    if s["ports"]:
+        add("ports", len(s["ports"]), lambda: _table(["IP", "Port", "Service", "First seen"], [
+            [_e(p["ip"]), _e(f"{p['port']}/{p['proto']}"), _e(_service(p)), _e(p.get("first_seen", ""))]
+            for p in s["ports"]]), "Open ports")
+    if s["js"]["files"]:
+        add("js", len(s["js"]["secrets"]) + len(s["js"]["endpoints"]), lambda: _javascript(s))
+    if g["repos"]:
+        add("github", len(g["secrets"]) + len(g["buckets"]) + len(g["urls"]), lambda: _github(s),
+            "GitHub OSINT")
+    if s["hosts"] or s["networks"] or s["whois"] or s["reverse_dns"]:
+        add("infra", len(s["hosts"]), lambda: _infra(s))
+    add("history", len(runs) if len(runs) > 1 else None, lambda: _history(s))
+    tab_ids = {sid for sid, *_ in sections}
+    sections.insert(0, ("overview", "Overview", "Overview", None, _overview(s, tab_ids)))
+
+    nav = []
+    for sid, title, _, count, _ in sections:
+        plus = f'<span class="plus">+{_e(new[sid])}</span>' if new.get(sid) else ""
+        n = f'<span class="n" data-n="{_e(count)}">{_e(count)}</span>' if count is not None else ""
+        nav.append(f'<a href="#{sid}"><span>{_e(title)}{plus}</span>{n}</a>')
+    head = [f"<h1>Recon report: {_e(s['workspace'])}</h1>",
+            f'<div class="meta">Run #{_e(s["run_id"])} &middot; started {_e(s["started"])} &middot; '
+            f'{_e(s["duration_seconds"])} s &middot; profile {_e(s["profile"])} &middot; reconwatch {_e(s["version"])}'
+            "</div>",
+            '<input id="filter" type="search" placeholder="Search every tab (host, status, tag, technology...)" '
+            'aria-label="Search every tab">']
+    if s["interrupted"]:
+        head.insert(2, '<p class="warn">This run was interrupted. Results are partial.</p>')
+    body = "\n".join(f'<section class="tab" id="{sid}"><h2>{_e(heading)}</h2>{html_}</section>'
+                     for sid, _, heading, _, html_ in sections)
     return ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f"<title>Recon report: {_e(s['workspace'])}</title><style>{CSS}</style></head><body>"
-            + "\n".join(P) + f"<script>{FILTER_JS}</script></body></html>\n")
+            f'<header class="top">{"".join(head)}</header><div class="layout"><nav>{"".join(nav)}</nav>'
+            f"<main>{body}</main></div><script>{FILTER_JS}</script></body></html>\n")
 
 
 def write_reports(outdir: Path, summary: dict) -> dict[str, Path]:

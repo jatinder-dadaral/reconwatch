@@ -151,19 +151,32 @@ list goes to the webhook.
 
 ### The report
 
-`report.html` is one self-contained page (light and dark mode):
+`report.html` is one self-contained file with no external scripts or fonts, so
+it works offline. It opens on an **Overview** and shows one section at a time;
+the sidebar (a tab strip on narrow screens) lists each section with its count
+and a green **+N** for what is new since the last run. Sections with nothing in
+them are left out.
 
-- **New since last run** first, then nuclei findings and "Worth a manual look".
-- **By host:** one collapsible card per host with its addresses, screenshot,
-  services, ports, findings, leads, endpoints, hidden parameters and fuzzed
-  paths together. Hosts with open findings come first; names with nothing on
-  them get no card.
-- The same data **by type** in tables. Click a column heading to sort; the box
-  at the top filters every table, and longer tables have their own filter.
-- **Screenshots** as a gallery.
-- **History:** what each run reported and the recent events. Every change is
-  stored, so an asset's past stays available after the diff has moved on.
-  Services, ports and subdomains show the date they were first seen.
+| Section | What it holds |
+|---|---|
+| Overview | totals (each links to its section), what is new since the last run, findings by severity, the top items worth a manual look, stages that did not finish |
+| Findings | nuclei findings |
+| Leads | "Worth a manual look" (with reviewed items collapsed), interesting endpoints, hidden parameters, fuzzed paths |
+| By host | one collapsible card per host with its addresses, screenshot, services, ports, findings, leads, endpoints, parameters and paths. Hosts with open findings come first |
+| Web | live web services, with the screenshot gallery above them |
+| Ports, JavaScript, GitHub | open ports, JavaScript secrets and endpoints, GitHub OSINT |
+| Infrastructure | networks, whois, reverse DNS, all subdomains |
+| History | what each run reported, recent events, stage timings |
+
+- Each section has its own address (`report.html#web`), so the back button,
+  reloads and bookmarks land where you were.
+- The **search box** at the top filters every section at once. The sidebar
+  counts change to the number of matches, and if the section you are on has
+  none, the report jumps to the first one that does.
+- Long tables show 50 rows a page. Click a column heading to sort; longer
+  tables have their own filter as well.
+- **Printing** or opening the file with JavaScript off shows every section one
+  after another. Light and dark mode follow the system setting.
 
 ### Triage
 
