@@ -274,7 +274,10 @@ port stays monitored after nmap moves on: ports found earlier are probed again.
 By default the scope is each domain you give with its subdomains, and each IP
 you give. Use `-x` for quick exclusions or `--scope FILE` for a programme's
 rules (see `scope.example.txt`). Out-of-scope names found by the passive
-sources are dropped before any active tool runs, and exclusions always win.
+sources are dropped before any active tool runs. Exclusions win, except that
+a host listed by its exact name beats a wildcard exclusion, so a programme that
+lists `www.example.com` and excludes `*.example.com` keeps `www.example.com` in
+scope. An exact exclusion (`!www.example.com`) still wins over everything.
 
 `--import-scope hackerone:HANDLE` (or `bugcrowd:HANDLE`, the last part of the
 programme's URL) writes `scope-HANDLE.txt` from the public

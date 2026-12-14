@@ -5,7 +5,16 @@ Rules, one per line in a scope file:
     example.com          exact host
     *.example.com        any subdomain (not example.com itself)
     203.0.113.0/24       IP or network
-    !admin.example.com   exclusion, always wins over an include
+    !admin.example.com   exclusion
+
+An exclusion wins over an include, except that a host listed by its exact
+name beats a wildcard exclusion. Programmes often list their in-scope hosts
+and then exclude everything else under the domain:
+
+    www.example.com      in scope
+    !*.example.com       every other subdomain is out of scope
+
+An exact exclusion (!www.example.com) still wins over everything.
 """
 
 from __future__ import annotations
@@ -49,6 +58,9 @@ class _Rules:
                 return True
         return False
 
+    def names_exactly(self, host: str) -> bool:
+        return host in self.names
+
     def __len__(self) -> int:
         return len(self.names) + len(self.networks)
 
@@ -89,9 +101,11 @@ class Scope:
     def allows(self, target: str) -> bool:
         """True if the host of this host/URL/host:port is in scope."""
         host = hostname_of(target)
-        if not host or self.excludes.match(host):
+        if not host or self.excludes.names_exactly(host):
             return False
-        return self.includes.match(host)
+        if self.includes.names_exactly(host):
+            return True
+        return not self.excludes.match(host) and self.includes.match(host)
 
     def covers_part_of(self, domain: str) -> bool:
         """True if some include rule is this domain or lies under it. Such a

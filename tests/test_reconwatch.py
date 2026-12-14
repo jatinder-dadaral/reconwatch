@@ -231,6 +231,16 @@ class ScopeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Scope.from_file(f)
 
+    def test_listed_host_beats_a_wildcard_exclusion(self):
+        # The usual programme shape: named hosts in scope, the rest excluded.
+        s = Scope(["www.example.com", "app.example.com", "*.other.com"],
+                  ["*.example.com", "app.example.com", "*.dev.other.com"])
+        self.assertTrue(s.allows("https://www.example.com/login"))
+        self.assertFalse(s.allows("app.example.com"))       # excluded by exact name
+        self.assertFalse(s.allows("mail.example.com"))      # only the wildcard covers it
+        self.assertTrue(s.allows("api.other.com"))
+        self.assertFalse(s.allows("x.dev.other.com"))       # wildcard include, wildcard exclude
+
 
 class ParserTests(unittest.TestCase):
     def test_auth_tag_needs_a_whole_word(self):
