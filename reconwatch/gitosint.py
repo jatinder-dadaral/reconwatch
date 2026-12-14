@@ -5,8 +5,13 @@ This never touches the target's own servers. It lists the org's public repos
 through the GitHub API, shallow-clones a capped, rotating set of them, and runs
 trufflehog (or gitleaks) plus a small pass of our own for buckets and in-scope
 URLs. Everything read out of a repo is treated as hostile text, and a secret is
-only ever shown shortened, in the report, the JSON and the webhook alike, so
-this tool never writes a live credential anywhere.
+only ever shown shortened, in the report, the JSON and the webhook alike. Each
+clone and the scanner's raw output (which holds secrets in full) are deleted as
+soon as that repo is scanned, unless --github-keep-clones asks to keep them.
+
+Lockfile checksums, image data and documentation keys (AKIAIOSFODNN7EXAMPLE)
+look like secrets to every scanner. Unless verified live, they are left out of
+the report and listed under "noise" in summary.json so they can be checked.
 
 Scope still applies: only the organisations you name with --github are looked
 at, and a hostname found in code only joins the run if the scope allows it.
@@ -17,11 +22,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import runner
 from .context import Ctx, as_list, read_jsonl
 from .jsmon import SECRETS, redact
 
@@ -47,6 +54,50 @@ BUCKETS = [
     ("DigitalOcean Space", re.compile(r"\b([a-z0-9][a-z0-9.\-]{1,62})\.[a-z0-9\-]+\.digitaloceanspaces\.com\b", re.I)),
 ]
 URL = re.compile(r"""https?://[^\s"'`<>)\]}\\]{4,300}""")
+
+# A scanner hit in one of these files is a checksum or drawing data, not a
+# credential: lockfiles are full of integrity hashes and SVG paths are long
+# strings of letters and digits.
+LOCKFILES = {"yarn.lock", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "gemfile.lock",
+             "poetry.lock", "pipfile.lock", "cargo.lock", "composer.lock", "go.sum", "packages.lock.json",
+             "podfile.lock", "pubspec.lock", "mix.lock", "flake.lock", "bun.lock"}
+ASSET_EXT = tuple("." + e for e in ("svg", "png", "jpg", "jpeg", "gif", "ico", "webp", "pdf", "woff", "woff2",
+                                    "ttf", "eot", "otf", "map", "snap"))
+# Documentation keys (AWS's AKIAIOSFODNN7EXAMPLE) and placeholders.
+PLACEHOLDER = re.compile(r"example|sample|dummy|placeholder|changeme|your[_-]?(api[_-]?)?(key|token|secret)"
+                         r"|x{6,}|0{12,}|<[^>]*>|\$\{", re.I)
+# Bucket "names" that are ordinary words, so they come from documentation,
+# SDK models or tests (s3.amazonaws.com/doc/2006-03-01/) rather than from a
+# bucket the organisation owns. Real bucket names are globally unique.
+GENERIC_BUCKETS = {"bucket", "buckets", "mybucket", "my-bucket", "bucketname", "bucket-name", "yourbucket",
+                   "your-bucket", "doc", "docs", "logging", "logs", "log", "metadata", "data", "test", "tests",
+                   "tmp", "temp", "files", "file", "assets", "static", "backup", "backups", "images", "uploads",
+                   "name", "path", "key", "foo", "bar", "baz", "s3", "aws", "public", "private", "default",
+                   "latest", "awsexamplebucket", "examplebucket"}
+PLACEHOLDER_BUCKET = re.compile(r"example|demo|sample|placeholder|dummy|fake|^your-|-name$|^test-?bucket", re.I)
+
+
+def noise(raw: str, file: str, verified: bool) -> str:
+    """Why a secret finding is very likely not a real credential, or "".
+    A verified finding is never noise, wherever it was found."""
+    if verified:
+        return ""
+    name = Path(file).name.lower() if file else ""
+    if name in LOCKFILES:
+        return "lockfile checksum"
+    if name.endswith(ASSET_EXT):
+        return "image or asset data"
+    if raw and PLACEHOLDER.search(raw):
+        return "example or placeholder value"
+    return ""
+
+
+def real_bucket(name: str) -> bool:
+    """False for names that are words, dates or placeholders rather than a
+    bucket someone owns."""
+    n = name.lower().strip(".-")
+    return (n not in GENERIC_BUCKETS and bool(re.search(r"[a-z]", n))     # "2006-03-01" is an API version
+            and not PLACEHOLDER_BUCKET.search(n))
 
 
 def _safe(full_name: str) -> str:
@@ -126,10 +177,12 @@ def scan_tree(root: Path, scope) -> dict:
     urls: dict[str, dict] = {}
     secrets: list[tuple[str, str, str]] = []
     hosts: set[str] = set()
+    hidden = 0
     for rel, body in _text_files(root):
         for kind, pattern in BUCKETS:
             for m in pattern.finditer(body):
-                buckets.setdefault(m.group(1).lower(), {"kind": kind, "file": rel})
+                if real_bucket(m.group(1)):
+                    buckets.setdefault(m.group(1).lower(), {"kind": kind, "file": rel})
         for m in URL.finditer(body):
             u = m.group(0).rstrip(".,);'\"")
             try:
@@ -141,8 +194,11 @@ def scan_tree(root: Path, scope) -> dict:
                 hosts.add(host)
         for label, pattern in SECRETS:
             for m in pattern.finditer(body):
-                secrets.append((label, redact(m.group(1)), rel))
-    return {"buckets": buckets, "urls": urls, "secrets": secrets, "hosts": hosts}
+                if noise(m.group(1), rel, False):
+                    hidden += 1
+                else:
+                    secrets.append((label, redact(m.group(1)), rel))
+    return {"buckets": buckets, "urls": urls, "secrets": secrets, "hosts": hosts, "hidden": hidden}
 
 
 def parse_trufflehog(path: Path) -> list[dict]:
@@ -155,10 +211,11 @@ def parse_trufflehog(path: Path) -> list[dict]:
         meta = rec.get("SourceMetadata") if isinstance(rec.get("SourceMetadata"), dict) else {}
         data = meta.get("Data") if isinstance(meta.get("Data"), dict) else {}
         src = next((v for v in data.values() if isinstance(v, dict)), {})
-        out.append({"detector": detector, "value": redact(raw) if raw else "", "verified": bool(rec.get("Verified")),
-                    "file": str(src.get("file") or src.get("path") or ""),
-                    "link": str(src.get("link") or ""),
-                    "line": src.get("line") if isinstance(src.get("line"), int) else None})
+        file, verified = str(src.get("file") or src.get("path") or ""), bool(rec.get("Verified"))
+        out.append({"detector": detector, "value": redact(raw) if raw else "", "verified": verified,
+                    "file": file, "link": str(src.get("link") or ""),
+                    "line": src.get("line") if isinstance(src.get("line"), int) else None,
+                    "noise": noise(raw, file, verified)})
     return out
 
 
@@ -172,36 +229,45 @@ def parse_gitleaks(path: Path) -> list[dict]:
     for r in records if isinstance(records, list) else []:
         if not isinstance(r, dict):
             continue
-        out.append({"detector": str(r.get("RuleID") or "secret"), "value": redact(str(r.get("Secret") or "")),
-                    "verified": False, "file": str(r.get("File") or ""),
-                    "link": "", "line": r.get("StartLine") if isinstance(r.get("StartLine"), int) else None})
+        raw, file = str(r.get("Secret") or ""), str(r.get("File") or "")
+        out.append({"detector": str(r.get("RuleID") or "secret"), "value": redact(raw),
+                    "verified": False, "file": file,
+                    "link": "", "line": r.get("StartLine") if isinstance(r.get("StartLine"), int) else None,
+                    "noise": noise(raw, file, False)})
     return out
 
 
+# Clones and the scanners' raw output (which holds every secret in full) are
+# deleted as soon as a repo is scanned, so neither is run through the resume
+# journal: a resumed run reads the saved, redacted result instead.
 def _clone(ctx: Ctx, git: str, repo: dict, dest: Path, depth: int) -> bool:
-    if dest.exists():                 # a resumed run keeps the earlier clone
+    if dest.exists():                 # kept from an earlier, interrupted pass (--github-keep-clones)
         return any(dest.iterdir())
     depth_args = ["--depth", str(depth), "--single-branch"] if depth else []
-    res = ctx.run([git, "-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--no-tags",
-                   *depth_args, repo["clone_url"], str(dest)],
-                  env={"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/true"}, timeout=300, quiet=True)
+    res = runner.run([git, "-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--no-tags",
+                      *depth_args, repo["clone_url"], str(dest)], ctx.log,
+                     env={"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/true"}, timeout=300, quiet=True)
     return res.status == "ok" and dest.is_dir()
+
+
+def _raw_outputs(work: Path, repo: dict) -> tuple[Path, Path]:
+    return (work / f"{_safe(repo['full_name'])}.trufflehog.jsonl",
+            work / f"{_safe(repo['full_name'])}.gitleaks.json")
 
 
 def _scan_secrets(ctx: Ctx, repo: dict, dest: Path, work: Path) -> list[dict]:
     """Run the installed secret scanner over one clone and return its findings."""
     th, gl = ctx.bins.get("trufflehog"), ctx.bins.get("gitleaks")
     tmo = ctx.opts.github_timeout * 60
+    th_out, gl_out = _raw_outputs(work, repo)
     if th:
-        out = work / f"{_safe(repo['full_name'])}.trufflehog.jsonl"
-        ctx.run([th, "git", "file://" + str(dest.resolve()), "--json", "--no-update",
-                 "--results=verified,unverified"], stdout_file=out, quiet=True, timeout=tmo)
-        found = parse_trufflehog(out)
+        runner.run([th, "git", "file://" + str(dest.resolve()), "--json", "--no-update",
+                    "--results=verified,unverified"], ctx.log, stdout_file=th_out, quiet=True, timeout=tmo)
+        found = parse_trufflehog(th_out)
     elif gl:
-        out = work / f"{_safe(repo['full_name'])}.gitleaks.json"
-        ctx.run([gl, "dir", str(dest), "--report-format", "json", "--report-path", str(out),
-                 "--no-banner", "--exit-code", "0"], quiet=True, timeout=tmo)
-        found = parse_gitleaks(out)
+        runner.run([gl, "dir", str(dest), "--report-format", "json", "--report-path", str(gl_out),
+                    "--no-banner", "--exit-code", "0"], ctx.log, quiet=True, timeout=tmo)
+        found = parse_gitleaks(gl_out)
     else:
         return []
     # gitleaks reports absolute paths; keep only the path inside the repo so a
@@ -214,6 +280,35 @@ def _scan_secrets(ctx: Ctx, repo: dict, dest: Path, work: Path) -> list[dict]:
             except ValueError:
                 f["file"] = os.path.basename(file)
     return found
+
+
+def _scan_repo(ctx: Ctx, git: str, repo: dict, clones: Path, work: Path) -> dict | None:
+    """Clone, scan and (unless --github-keep-clones) delete one repo. Returns
+    its redacted findings, which are also saved so that a resumed run does not
+    clone the repo again. None if it could not be cloned or the run stopped."""
+    saved = work / f"{_safe(repo['full_name'])}.result.json"
+    if saved.is_file():
+        try:
+            return json.loads(saved.read_text())
+        except (OSError, ValueError):
+            pass
+    dest = clones / _safe(repo["full_name"])
+    try:
+        if not _clone(ctx, git, repo, dest, ctx.opts.github_depth):
+            return None
+        found = _scan_secrets(ctx, repo, dest, work)
+        tree = scan_tree(dest, ctx.scope)
+        if ctx.stopped:               # the scan was cut short: do it again on --resume
+            return None
+        result = {"secrets": found, "buckets": tree["buckets"], "urls": tree["urls"],
+                  "local": tree["secrets"], "hosts": sorted(tree["hosts"]), "hidden": tree["hidden"]}
+        saved.write_text(json.dumps(result))
+        return result
+    finally:
+        if not ctx.opts.github_keep_clones:
+            shutil.rmtree(dest, ignore_errors=True)
+            for raw in _raw_outputs(work, repo):
+                raw.unlink(missing_ok=True)
 
 
 def github_stage(ctx: Ctx) -> None:
@@ -268,30 +363,38 @@ def github_stage(ctx: Ctx) -> None:
     buckets: dict[str, dict] = {}
     git_urls: dict[str, dict] = {}
     done: dict[str, dict] = {}
+    noisy: list[dict] = []           # likely false positives: kept in summary.json, out of the report
+    hidden = 0
     for repo in chosen:
         if ctx.stopped:
             break
-        dest = clones / _safe(repo["full_name"])
-        if not _clone(ctx, git, repo, dest, opts.github_depth):
+        res = _scan_repo(ctx, git, repo, clones, work)
+        if res is None:
             continue
-        for f in _scan_secrets(ctx, repo, dest, work):
+        for f in res["secrets"]:
+            entry = {**f, "repo": repo["full_name"], "link": f["link"] or repo["html_url"]}
+            if f.get("noise"):
+                noisy.append(entry)
+                continue
             key = f"{f['detector']} {f['value']} in {repo['full_name']}" + (f":{f['file']}" if f["file"] else "")
-            secrets.setdefault(key, {**f, "repo": repo["full_name"],
-                                     "link": f["link"] or repo["html_url"]})
-        tree = scan_tree(dest, ctx.scope)
-        for name, info in tree["buckets"].items():
+            secrets.setdefault(key, entry)
+        hidden += res["hidden"]
+        for name, info in res["buckets"].items():
             buckets.setdefault(name, {**info, "repo": repo["full_name"]})
-        for u, info in tree["urls"].items():
+        for u, info in res["urls"].items():
             git_urls.setdefault(u, {**info, "repo": repo["full_name"]})
-        for label, shown, rel in tree["secrets"]:
+        for label, shown, rel in res["local"]:
             key = f"{label} {shown} in {repo['full_name']}:{rel}"
             secrets.setdefault(key, {"detector": label, "value": shown, "verified": False, "file": rel,
                                      "link": repo["html_url"], "line": None, "repo": repo["full_name"]})
         # Hostnames in the org's code are part of the attack surface; the scope
         # check in add_host keeps third-party domains out.
-        for host in tree["hosts"]:
+        for host in res["hosts"]:
             ctx.add_host(host, "github")
         done[repo["full_name"]] = {}
+    if not opts.github_keep_clones:
+        shutil.rmtree(clones, ignore_errors=True)
+    hidden += len(noisy)
 
     ctx.db.upsert(ctx.run_id, "git_secret", {k: {} for k in secrets})
     ctx.db.upsert(ctx.run_id, "bucket", {k: {} for k in buckets})
@@ -307,9 +410,13 @@ def github_stage(ctx: Ctx) -> None:
         "buckets": [{"name": n, **b} for n, b in sorted(buckets.items())],
         "urls": [{"url": u, **i} for u, i in sorted(git_urls.items())],
         "verified": verified,
+        "hidden": hidden,
+        "noise": noisy,
     }
     detail = (f"{len(inventory)} repos, scanned {len(done)}: {len(secrets)} possible secrets "
               f"({verified} verified), {len(buckets)} buckets, {len(git_urls)} in-scope URLs")
+    if hidden:
+        detail += f", {hidden} likely false positives hidden"
     if over:
         detail += f", {over} repos over --github-repos left for the next run"
     if errors:

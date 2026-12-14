@@ -195,7 +195,8 @@ def build_summary(ctx: Ctx, meta: dict) -> dict:
                "endpoints": ctx.js.get("endpoints", [])},
         "github": {"repos": ctx.git.get("repos", 0), "scanned": ctx.git.get("scanned", 0),
                    "verified": ctx.git.get("verified", 0), "secrets": ctx.git.get("secrets", []),
-                   "buckets": ctx.git.get("buckets", []), "urls": ctx.git.get("urls", [])},
+                   "buckets": ctx.git.get("buckets", []), "urls": ctx.git.get("urls", []),
+                   "hidden": ctx.git.get("hidden", 0), "noise": ctx.git.get("noise", [])},
         "params": [{"url": u, **p} for u, p in sorted(ctx.params.items())],
         "networks": ctx.networks,
         "whois": ctx.whois,
@@ -384,7 +385,10 @@ def render_markdown(s: dict) -> str:
     if g["repos"]:
         L += ["## GitHub OSINT", "",
               f"{g['repos']} public repositories, {g['scanned']} scanned: {len(g['secrets'])} possible secrets "
-              f"({g['verified']} verified), {len(g['buckets'])} buckets, {len(g['urls'])} in-scope URLs.", ""]
+              f"({g['verified']} verified), {len(g['buckets'])} buckets, {len(g['urls'])} in-scope URLs."
+              + (f" {g['hidden']} likely false positives (lockfile checksums, image data, example keys) "
+                 "left out; the scanners' ones are listed under github.noise in summary.json."
+                 if g.get("hidden") else ""), ""]
         if g["secrets"]:
             L += ["Secrets are shown shortened. Verify, then rotate and report before anything else.", ""]
             L += _md_table(["Detector", "Value", "Verified", "Where"],
@@ -692,7 +696,10 @@ def render_html(s: dict) -> str:
     if g["repos"]:
         P.append(f'<h2>GitHub OSINT</h2><p class="note">{_e(g["repos"])} public repositories, {_e(g["scanned"])} '
                  f'scanned: {len(g["secrets"])} possible secrets ({_e(g["verified"])} verified), '
-                 f'{len(g["buckets"])} buckets, {len(g["urls"])} in-scope URLs.</p>')
+                 f'{len(g["buckets"])} buckets, {len(g["urls"])} in-scope URLs.'
+                 + (f' {_e(g["hidden"])} likely false positives (lockfile checksums, image data, example keys) '
+                    'left out; the scanners\' ones are listed under github.noise in summary.json.'
+                    if g.get("hidden") else "") + '</p>')
         if g["secrets"]:
             P.append('<p class="note">Secrets are shown shortened. Verify, then rotate and report before anything '
                      "else.</p>" + _table(["Detector", "Value", "Verified", "Where"], [

@@ -99,6 +99,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--github-timeout", type=int, default=10, metavar="MIN",
                    help="github: stop each repository's secret scan after MIN minutes (default: 10)")
     p.add_argument("--github-include-forks", action="store_true", help="github: scan forked repositories too")
+    p.add_argument("--github-keep-clones", action="store_true",
+                   help="github: keep the cloned repositories and the scanners' raw output (which holds secrets "
+                        "in full) instead of deleting them as each repo is scanned")
     p.add_argument("--js-max", type=int, default=300, metavar="N",
                    help="js: most JavaScript files to fetch per run (default: 300)")
     p.add_argument("--nuclei-timeout", type=int, default=60, metavar="MIN", help="nuclei: stop after MIN minutes")

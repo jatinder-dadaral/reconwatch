@@ -311,11 +311,27 @@ if you also want in-scope hosts pulled out of the code.
 
 This stage never sends a request to the target — only to GitHub — so it runs
 without the authorisation prompt. Secrets are always shown shortened
-(`first6…last4`), never written in full to the report, JSON or webhook. Set
-`GITHUB_TOKEN` in the environment to raise the API rate limit and let trufflehog
-verify findings; the token is passed only through the inherited environment,
-never on a command line that gets logged. `--github-depth 0` clones full history
-to catch secrets in deleted commits (slower).
+(`first6…last4`), never written in full to the report, JSON or webhook.
+trufflehog checks each candidate against its service and marks the live ones
+as verified. Set `GITHUB_TOKEN` in the environment to raise GitHub's API rate
+limit from 60 to 5000 requests an hour; the token is passed only through the
+inherited environment, never on a command line that gets logged.
+`--github-depth 0` clones full history to catch secrets in deleted commits
+(slower).
+
+Each clone is deleted as soon as its repository is scanned, together with the
+scanner's raw output, which holds every secret in full. Only a small redacted
+result per repository stays in the run folder, and `--resume` reads that
+instead of cloning finished repositories again. `--github-keep-clones` keeps
+everything for a manual look.
+
+Every scanner flags things that only look like secrets: integrity hashes in
+`yarn.lock` and other lockfiles, drawing data in SVG images, and documentation
+keys such as `AKIAIOSFODNN7EXAMPLE`. Unless verified live, these are left out
+of the report and counted as likely false positives. The scanners' ones are
+listed under `github.noise` in `summary.json` so you can check them. Bucket
+"names" that are ordinary words, dates or placeholders (`doc`, `2006-03-01`,
+`my-bucket`) are dropped too.
 
 ### Main options
 
@@ -345,6 +361,7 @@ to catch secrets in deleted commits (slower).
 | `--github-depth N` | 1 | Clone depth; `0` for full history (slower, catches secrets in deleted commits) |
 | `--github-timeout MIN` | 10 | Time budget per secret scan |
 | `--github-include-forks` | | Also scan forked repositories (skipped by default) |
+| `--github-keep-clones` | | Keep the clones and the scanners' raw output (full secrets) instead of deleting them after each repo |
 | `--webhook URL` | `$RECONWATCH_WEBHOOK` | Where to post what is new and failed runs (Discord, Slack, Telegram, ntfy) |
 | `--reviewed ITEM`, `--unreviewed ITEM` | | Mark an item as checked, or undo it, and exit |
 | `--keep N` | 0 (everything) | Keep the run folders of the newest N runs |

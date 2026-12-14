@@ -156,11 +156,17 @@ elif name == "git" and "clone" in a:
         'BUCKET = "https://acme-assets.s3.amazonaws.com/x"\n'
         'API = "https://api.example.com/v1/users"\n'
         'EXTERNAL = "https://cdn.not-the-target.org/lib.js"\n'
-        'AWS_KEY = "AKIAZZ99QQ88WW77XX66"\n')
+        'AWS_KEY = "AKIAZZ99QQ88WW77XX66"\n'
+        # the noise a real org's repos are full of
+        'DOC_KEY = "AKIAIOSFODNN7EXAMPLE"\n'
+        'NS = "http://s3.amazonaws.com/doc/2006-03-01/"\n'
+        'DEMO = "s3://amzn-s3-demo-bucket/key"\n')
 elif name == "trufflehog":
     dest = a[1].replace("file://", "")
     print(json.dumps({"DetectorName": "AWS", "Verified": True, "Raw": "AKIAZZ99QQ88WW77XX66SECRET",
                       "SourceMetadata": {"Data": {"Git": {"file": "app.py", "line": 4, "repository": "file://" + dest}}}}))
+    print(json.dumps({"DetectorName": "FlatIO", "Verified": False, "Raw": "f" * 128,
+                      "SourceMetadata": {"Data": {"Git": {"file": "yarn.lock", "line": 9, "repository": "file://" + dest}}}}))
 elif name == "gitleaks":
     json.dump([{"RuleID": "aws-access-token", "Secret": "AKIAZZ99QQ88WW77XX66", "File": "app.py", "StartLine": 4}],
               open(arg("--report-path"), "w"))
@@ -397,6 +403,19 @@ class RealOutputTests(unittest.TestCase):
         found = gitosint.parse_gitleaks(self.fixtures / "gitleaks.json")
         self.assertEqual({f["detector"] for f in found}, {"generic-api-key", "aws-access-token"})
         self.assertTrue(all(f["file"] == "config.py" for f in found))
+
+    def test_noise(self):
+        self.assertEqual(gitosint.noise("f" * 128, "yarn.lock", False), "lockfile checksum")
+        self.assertEqual(gitosint.noise("wrqsqX", "img/delightful.svg", False), "image or asset data")
+        self.assertEqual(gitosint.noise("AKIAIOSFODNN7EXAMPLE", "tests/s3.cs", False), "example or placeholder value")
+        self.assertEqual(gitosint.noise("75fcb9a81e", "src/search.js", False), "")
+        self.assertEqual(gitosint.noise("f" * 128, "yarn.lock", True), "")     # verified live: always kept
+
+    def test_real_bucket(self):
+        for fake in ("2006-03-01", "doc", "metadata", "logging", "my-bucket", "amzn-s3-demo-bucket", "bucket"):
+            self.assertFalse(gitosint.real_bucket(fake), fake)
+        for real in ("je-deployments-qa21", "acme-assets", "acme.static.prod"):
+            self.assertTrue(gitosint.real_bucket(real), real)
 
     def test_scan_tree_survives_a_malformed_url(self):
         # A string the URL regex matches but urlsplit rejects (bad IPv6 literal)
@@ -894,9 +913,60 @@ class EndToEndTests(unittest.TestCase):
             self.assertIn("<h2>GitHub OSINT</h2>", (run_dir / "report.html").read_text())
             # the clone never leaks the run's temp path into the report
             self.assertNotIn(str(run_dir), (run_dir / "report.html").read_text())
+            # false positives are kept out of the report but listed for checking
+            self.assertEqual({b["name"] for b in g["buckets"]}, {"acme-assets"})   # not doc, 2006-03-01, a demo
+            self.assertFalse(any("EXAMPLE" in x["value"] or x["file"] == "yarn.lock" for x in g["secrets"]))
+            self.assertEqual([(x["file"], x["noise"]) for x in g["noise"]], [("yarn.lock", "lockfile checksum")])
+            self.assertEqual(g["hidden"], 2)          # the lockfile hit and the documentation key
+            self.assertIn("2 likely false positives", (run_dir / "report.md").read_text())
+            # the clone and the scanner's raw output (full secrets) are gone; the redacted result stays
+            self.assertFalse((run_dir / "github").exists())
+            self.assertEqual(sorted(p.name for p in (run_dir / "github_scan").iterdir()), ["acme_web.result.json"])
+            self.assertNotIn("AKIAZZ99QQ88WW77XX66SECRET", (run_dir / "github_scan" / "acme_web.result.json").read_text())
             # second run: the baseline means nothing shows as new
             self.assertEqual(self._run(*args)[0], 0)
         self.assertEqual(self._latest()[1]["diff"]["total_new"], 0, self._latest()[1]["diff"])
+
+    def test_github_keep_clones(self):
+        repos = [{"full_name": "acme/web", "clone_url": "https://github.com/acme/web.git",
+                  "pushed_at": "2026-02-02T00:00:00Z", "fork": False, "archived": False, "size": 10,
+                  "html_url": "https://github.com/acme/web"}]
+        with mock.patch.object(gitosint, "fetch_repos", lambda org, token="": (list(repos), "")):
+            code, output = self._run("--only", "github", "--github", "acme", "--github-keep-clones")
+        self.assertEqual(code, 0, output)
+        run_dir, _ = self._latest(workspace="acme")
+        self.assertTrue((run_dir / "github" / "acme_web" / "app.py").is_file())
+        self.assertTrue((run_dir / "github_scan" / "acme_web.trufflehog.jsonl").is_file())
+
+    def test_resume_does_not_clone_a_scanned_repo_again(self):
+        repos = [{"full_name": f"acme/{n}", "clone_url": f"https://github.com/acme/{n}.git",
+                  "pushed_at": f"2026-0{i}-01T00:00:00Z", "fork": False, "archived": False, "size": 10,
+                  "html_url": f"https://github.com/acme/{n}"} for i, n in ((2, "web"), (1, "api"))]
+        real_clone, cloned = gitosint._clone, []
+
+        def ctrl_c_on_second(ctx, git, repo, dest, depth):
+            cloned.append(repo["full_name"])
+            if len(cloned) == 2:
+                runner.STOP.set()
+                return False
+            return real_clone(ctx, git, repo, dest, depth)
+
+        def record(ctx, git, repo, dest, depth):
+            cloned.append(repo["full_name"])
+            return real_clone(ctx, git, repo, dest, depth)
+
+        args = ("--only", "github", "--github", "acme")
+        with mock.patch.object(gitosint, "fetch_repos", lambda org, token="": (list(repos), "")):
+            with mock.patch.object(gitosint, "_clone", ctrl_c_on_second):
+                self.assertEqual(self._run(*args)[0], 130)
+            run_dir, _ = self._latest(workspace="acme")
+            self.assertFalse((run_dir / "github").exists())         # deleted even though the run was stopped
+            cloned.clear()
+            with mock.patch.object(gitosint, "_clone", record):
+                code, output = self._run(*args, "--resume")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(cloned, ["acme/api"])                       # acme/web came from its saved result
+        self.assertEqual(self._latest(workspace="acme")[1]["github"]["scanned"], 2)
 
     def test_github_without_an_org_is_skipped(self):
         code, output = self._run("example.com", "-y", "-p", "passive")
