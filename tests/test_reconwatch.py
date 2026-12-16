@@ -5,6 +5,7 @@ PATH, so the suite needs no network access and none of the real tools.
 """
 
 import contextlib
+import functools
 import io
 import json
 import os
@@ -1064,12 +1065,23 @@ class InstallTests(unittest.TestCase):
             def install(*flags):
                 return subprocess.run(["bash", str(repo / "install.sh"), *flags], env=env, cwd=home,
                                       capture_output=True, text=True, timeout=60)
+            # What an earlier version left in the home directory.
+            mark = "# added by reconwatch install.sh"
+            old = Path(home, ".local/bin/reconwatch")
+            old.parent.mkdir(parents=True)
+            old.write_text(f"#!/usr/bin/env bash\n{mark}\n")
+            Path(home, ".bashrc").write_text(f'alias ll="ls -l"\nexport PATH="$PATH:$HOME/go/bin"  {mark}\n')
+
+            prefix = Path(home, "opt")
+            install = functools.partial(install, "--prefix", str(prefix))
             self.assertEqual(install("--command").returncode, 0)
-            self.assertEqual(install("--command").returncode, 0)        # a second run adds nothing
-            launcher = Path(home, ".local/bin/reconwatch")
-            rc = Path(home, ".bashrc").read_text()
-            self.assertEqual(rc.count(".local/bin"), 1)
-            self.assertIn("go/bin", rc)
+            self.assertEqual(install("--command").returncode, 0)        # a second run changes nothing
+            launcher = prefix / "bin/reconwatch"
+            # Nothing is installed in the home directory, and the old install is gone.
+            self.assertFalse(old.exists())
+            self.assertEqual(Path(home, ".bashrc").read_text(), 'alias ll="ls -l"\n')
+            self.assertEqual(sorted(p.name for p in Path(home).iterdir()), [".bashrc", ".local", "opt"])
+            self.assertIn(f'export PATH="$PATH":{prefix}/bin', launcher.read_text())
 
             # From another folder: the code is found, and data stays with the project.
             show = "import os; print(os.environ['RECONWATCH_DATA'])"
@@ -1090,7 +1102,17 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(launcher.read_text(), "#!/bin/sh\necho other\n")
             self.assertEqual(install("--uninstall").returncode, 0)
             self.assertTrue(launcher.exists())
-            self.assertNotIn("reconwatch", Path(home, ".bashrc").read_text())
+
+            # --uninstall removes our own command and the tools the manifest lists, nothing else.
+            launcher.unlink()
+            self.assertEqual(install("--command").returncode, 0)
+            (prefix / "bin/tlsx").write_text("built here")
+            (prefix / "bin/other").write_text("not ours")
+            (prefix / "share/reconwatch").mkdir(parents=True)
+            (prefix / "share/reconwatch/tools").write_text("tlsx\n../etc/passwd\n")
+            self.assertEqual(install("--uninstall").returncode, 0)
+            self.assertEqual([p.name for p in (prefix / "bin").iterdir()], ["other"])
+            self.assertFalse((prefix / "share/reconwatch").exists())
 
 
 if __name__ == "__main__":

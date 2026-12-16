@@ -41,14 +41,20 @@ The report above is from the built-in lab; the full files are in [`examples/`](e
 
 ```bash
 git clone https://github.com/jatinder-dadaral/reconwatch && cd reconwatch   # wherever you keep it
-./install.sh            # the reconwatch command, and Go tools into your home directory
-./install.sh --apt      # also the packaged tools, with sudo apt
-reconwatch --doctor     # in a new terminal
+./install.sh            # the reconwatch command and every missing tool (asks for sudo)
+reconwatch --doctor
 ```
 
-`install.sh` puts a `reconwatch` command in `~/.local/bin` and adds that folder
-(and `~/go/bin`, where the Go tools land) to your PATH for bash, zsh and fish,
-so the command works from any directory once you open a new terminal.
+`install.sh` installs the tools with `apt` where the distribution packages them
+(Kali packages most). The few without a package (gau, alterx, puredns, tlsx,
+and on other distributions whatever apt lacks) are built with Go in a temporary
+folder and copied to `/usr/local/bin`, next to the `reconwatch` command. Nothing
+is installed in your home directory and no shell startup file is changed.
+
+- `./install.sh --prefix /opt/reconwatch` installs under another directory
+  (`/opt/reconwatch/bin`); put that on your PATH or call the command by its
+  full path. `--no-apt` prints the apt command instead of running it.
+- sudo is used only for apt and when the install directory is not writable.
 
 - The command runs the code in this folder, so `git pull` updates it. Run
   `./install.sh --command` again only if you move the folder.
@@ -58,8 +64,11 @@ so the command works from any directory once you open a new terminal.
 - File options such as `--scope scope.txt` are relative to the directory you
   are in.
 - `./install.sh --command` installs only the command; `./install.sh --uninstall`
-  removes it and the PATH lines. `python3 -m reconwatch` from this folder keeps
-  working without any install.
+  removes it and the tools built here (apt packages stay). `python3 -m reconwatch`
+  from this folder keeps working without any install.
+- Upgrading from a version that installed into `~/.local/bin` and `~/go/bin`:
+  run `./install.sh` once. It removes the old command and its PATH lines; the
+  old copies in `~/go/bin` can then be deleted.
 
 A missing tool never stops a run: its stage is skipped and the report says so.
 
@@ -101,11 +110,11 @@ Run the same command again later and the report opens with "New since last
 run" (see [What a later run reports](#what-a-later-run-reports)). For daily monitoring, add a cron entry and a webhook (Discord, Slack, Telegram or ntfy):
 
 ```cron
-0 6 * * * $HOME/.local/bin/reconwatch -c /path/to/acme.toml >> $HOME/reconwatch-cron.log 2>&1
+0 6 * * * /usr/local/bin/reconwatch -c /path/to/acme.toml >> $HOME/reconwatch-cron.log 2>&1
 ```
 
 Cron has a short PATH, so give the command's full path as above; the command
-itself then finds the Go tools in `~/go/bin`.
+itself then finds the tools installed next to it.
 
 `acme.toml` holds the targets, scope, header and webhook for that programme
 (see [Running it unattended](#running-it-unattended)).

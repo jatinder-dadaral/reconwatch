@@ -22,20 +22,22 @@ STOP = threading.Event()
 _PRINT_LOCK = threading.Lock()
 _LOG_LOCK = threading.Lock()
 
-EXTRA_DIRS = [Path.home() / "go" / "bin", Path.home() / ".local" / "bin"]
+# Where install.sh puts what apt does not package, then the home folders that
+# earlier versions and a plain `go install` use. cron's PATH has none of them.
+EXTRA_DIRS = [Path("/usr/local/bin"), Path.home() / "go" / "bin", Path.home() / ".local" / "bin"]
 
 INSTALL_HINTS = {
     "amass": "sudo apt install amass",
     "subfinder": "sudo apt install subfinder",
-    "assetfinder": "go install github.com/tomnomnom/assetfinder@latest",
-    "alterx": "go install github.com/projectdiscovery/alterx/cmd/alterx@latest",
-    "puredns": "go install github.com/d3mondev/puredns/v2@latest",
+    "assetfinder": "sudo apt install assetfinder   (or ./install.sh)",
+    "alterx": "./install.sh   (builds it with Go; no apt package)",
+    "puredns": "./install.sh   (builds it with Go; no apt package)",
     "massdns": "sudo apt install massdns   (needed by puredns)",
-    "tlsx": "go install github.com/projectdiscovery/tlsx/cmd/tlsx@latest",
+    "tlsx": "./install.sh   (builds it with Go; no apt package)",
     "naabu": "sudo apt install naabu   (or ./install.sh)",
     "arjun": "sudo apt install arjun   (or pipx install arjun)",
     "whois": "sudo apt install whois",
-    "gau": "go install github.com/lc/gau/v2/cmd/gau@latest",
+    "gau": "./install.sh   (builds it with Go; no apt package)",
     "dnsx": "sudo apt install dnsx",
     "httpx": "sudo apt install httpx-toolkit",
     "nmap": "sudo apt install nmap",

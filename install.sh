@@ -1,46 +1,94 @@
 #!/usr/bin/env bash
 # Installs the `reconwatch` command and the external tools it drives. Only
-# missing tools are touched.
+# missing tools are touched, and nothing is put in your home directory.
 #
-#   ./install.sh              the command, plus Go tools into your home directory (no sudo)
-#   ./install.sh --apt        also install the packaged tools with sudo apt
-#   ./install.sh --command    only the `reconwatch` command
-#   ./install.sh --uninstall  remove the command and the PATH lines added here
+#   ./install.sh               the command, packaged tools with apt, the rest built with Go
+#   ./install.sh --prefix DIR  install under DIR (DIR/bin) instead of /usr/local
+#   ./install.sh --no-apt      do not run apt; print the apt command instead
+#   ./install.sh --command     only the `reconwatch` command
+#   ./install.sh --uninstall   remove the command and the tools built here
 #
-# The command is a small launcher in ~/.local/bin that runs the code in this
-# folder, so `git pull` updates it. Runs are saved in this folder's data/
-# directory wherever you start them (set RECONWATCH_DATA to change that).
+# Tools come from apt where the distribution packages them (Kali packages
+# most). The few that have no package are built with Go in a temporary folder
+# and copied to DIR/bin. sudo is asked for only when apt runs or DIR is not
+# writable. RECONWATCH_PREFIX sets the default DIR.
+#
+# The command is a small launcher that runs the code in this folder, so
+# `git pull` updates it. Runs are saved in this folder's data/ directory
+# wherever you start them (set RECONWATCH_DATA to change that).
 #
 # Run `reconwatch --doctor` afterwards to see the result.
 set -uo pipefail
 
-APT=0 COMMAND_ONLY=0 UNINSTALL=0
-for arg in "$@"; do
-  case "$arg" in
-    --apt) APT=1 ;;
+APT=1 COMMAND_ONLY=0 UNINSTALL=0
+PREFIX="${RECONWATCH_PREFIX:-/usr/local}"
+while (($#)); do
+  case "$1" in
+    --apt) APT=1 ;;                       # the default now; kept so old instructions still work
+    --no-apt) APT=0 ;;
+    --prefix) PREFIX="${2:?--prefix needs a directory}"; shift ;;
+    --prefix=*) PREFIX="${1#--prefix=}" ;;
     --command) COMMAND_ONLY=1 ;;
     --uninstall) UNINSTALL=1 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
-    *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
+  shift
 done
+case "$PREFIX" in /*) ;; *) echo "--prefix must be an absolute path" >&2; exit 2 ;; esac
+PREFIX="${PREFIX%/}"
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-BIN="$HOME/.local/bin"
+BIN="$PREFIX/bin"
 LAUNCHER="$BIN/reconwatch"
+MANIFEST="$PREFIX/share/reconwatch/tools"      # the tools this script built, for --uninstall
 MARK="# added by reconwatch install.sh"
-FISH_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/reconwatch.fish"
-ORIG_PATH="$PATH"
-export PATH="$PATH:$HOME/go/bin:$BIN"
 
-on_path() { case ":$ORIG_PATH:" in *":$1:"*) return 0 ;; esac; return 1; }
+# Earlier versions installed into the home directory.
+OLD_LAUNCHER="$HOME/.local/bin/reconwatch"
+OLD_FISH="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/reconwatch.fish"
+
+# Tools are looked for on the system PATH and in $BIN only, so a copy left in
+# ~/go/bin by an earlier version does not count as installed.
+SEARCH="$BIN"
+IFS=: read -ra _dirs <<< "$PATH"
+for d in "${_dirs[@]}"; do
+  [[ -n "$d" && "$d" != "$HOME" && "$d" != "$HOME"/* && "$d" != "$BIN" ]] && SEARCH+=":$d"
+done
+have() { PATH="$SEARCH" command -v "$1" >/dev/null 2>&1; }
+
+# Run a command as it is if DIR's nearest existing parent is writable, else with sudo.
+as_owner() {
+  local dir="$1"; shift
+  while [[ ! -e "$dir" ]]; do dir="$(dirname "$dir")"; done
+  if [[ -w "$dir" ]]; then "$@"; else sudo "$@"; fi
+}
+
+remove_old_home_install() {
+  if [[ -f "$OLD_LAUNCHER" ]] && grep -q "$MARK" "$OLD_LAUNCHER"; then
+    rm -f "$OLD_LAUNCHER" && echo "removed $OLD_LAUNCHER (from an earlier version)"
+  fi
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    [[ -f "$rc" ]] && grep -q "$MARK" "$rc" && sed -i "/$MARK/d" "$rc" && echo "removed the PATH line from $rc"
+  done
+  if [[ -f "$OLD_FISH" ]] && grep -q "$MARK" "$OLD_FISH"; then rm -f "$OLD_FISH" && echo "removed $OLD_FISH"; fi
+  return 0
+}
 
 if ((UNINSTALL)); then
-  if [[ -f "$LAUNCHER" ]] && grep -q "$MARK" "$LAUNCHER"; then rm -f "$LAUNCHER" && echo "removed $LAUNCHER"; fi
-  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
-    [[ -f "$rc" ]] && grep -q "$MARK" "$rc" && sed -i "/$MARK/d" "$rc" && echo "cleaned $rc"
-  done
-  [[ -f "$FISH_CONF" ]] && grep -q "$MARK" "$FISH_CONF" && rm -f "$FISH_CONF" && echo "removed $FISH_CONF"
+  if [[ -f "$LAUNCHER" ]] && grep -q "$MARK" "$LAUNCHER"; then
+    as_owner "$BIN" rm -f "$LAUNCHER" && echo "removed $LAUNCHER"
+  fi
+  if [[ -f "$MANIFEST" ]]; then
+    while IFS= read -r tool; do
+      [[ "$tool" =~ ^[a-z0-9-]+$ && -f "$BIN/$tool" ]] || continue
+      as_owner "$BIN" rm -f "$BIN/$tool" && echo "removed $BIN/$tool"
+    done < "$MANIFEST"
+    as_owner "$MANIFEST" rm -f "$MANIFEST"
+    as_owner "$PREFIX/share" rmdir "$(dirname "$MANIFEST")" 2>/dev/null
+  fi
+  remove_old_home_install
+  echo "Tools installed with apt were left in place."
   exit 0
 fi
 
@@ -51,91 +99,126 @@ install_command() {
   fi
   if [[ -e "$LAUNCHER" ]] && ! grep -q "$MARK" "$LAUNCHER" 2>/dev/null; then
     echo "$LAUNCHER exists and was not made by this script (a pipx install?); leaving it alone"
-  else
-    mkdir -p "$BIN"
-    {
-      echo '#!/usr/bin/env bash'
-      echo "$MARK; runs the code in this folder:"
-      printf 'REPO=%q\n' "$REPO"
-      echo 'export RECONWATCH_DATA="${RECONWATCH_DATA:-$REPO/data}"'
-      echo 'export PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}"'
-      echo '# So cron, with its short PATH, finds the Go tools too.'
-      echo 'export PATH="$PATH:$HOME/go/bin:$HOME/.local/bin"'
-      echo 'exec python3 -m reconwatch "$@"'
-    } > "$LAUNCHER"
-    chmod +x "$LAUNCHER"
-    echo "installed $LAUNCHER -> $REPO"
+    return 0
   fi
-
-  # ~/.local/bin for the command, ~/go/bin for the Go tools.
-  local missing=()
-  on_path "$BIN" || missing+=("$BIN")
-  on_path "$HOME/go/bin" || missing+=("$HOME/go/bin")
-  ((${#missing[@]})) || return 0
-  local line="export PATH=\"\$PATH:\$HOME/.local/bin:\$HOME/go/bin\"  $MARK"
-  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
-    [[ -f "$rc" || "$rc" == "$HOME/.bashrc" ]] || continue
-    grep -q "$MARK" "$rc" 2>/dev/null || { echo "$line" >> "$rc"; echo "added PATH line to $rc"; }
-  done
-  if command -v fish >/dev/null 2>&1 || [[ -d "$(dirname "$FISH_CONF")" ]]; then
-    mkdir -p "$(dirname "$FISH_CONF")"
-    {
-      echo "$MARK"
-      echo 'for d in $HOME/.local/bin $HOME/go/bin'
-      echo '    contains $d $PATH; or set -gx PATH $PATH $d'
-      echo 'end'
-    } > "$FISH_CONF"
-    echo "added $FISH_CONF"
-  fi
-  echo "Open a new terminal (or run: export PATH=\"\$PATH:$BIN:$HOME/go/bin\") to use 'reconwatch'."
+  local tmp
+  tmp="$(mktemp)" || return 1
+  {
+    echo '#!/usr/bin/env bash'
+    echo "$MARK; runs the code in this folder:"
+    printf 'REPO=%q\n' "$REPO"
+    echo 'export RECONWATCH_DATA="${RECONWATCH_DATA:-$REPO/data}"'
+    echo 'export PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}"'
+    echo '# So cron, with its short PATH, finds the tools installed next to this file.'
+    printf 'export PATH="$PATH":%q\n' "$BIN"
+    echo 'exec python3 -m reconwatch "$@"'
+  } > "$tmp"
+  as_owner "$BIN" mkdir -p "$BIN" && as_owner "$BIN" install -m 755 "$tmp" "$LAUNCHER"
+  local rc=$?
+  rm -f "$tmp"
+  ((rc)) && { echo "could not write $LAUNCHER" >&2; return 1; }
+  echo "installed $LAUNCHER -> $REPO"
+  remove_old_home_install
+  case ":$PATH:" in
+    *":$BIN:"*) ;;
+    *) echo "$BIN is not on your PATH: add it, or start the command as $LAUNCHER" ;;
+  esac
 }
 
 install_command || exit 1
 ((COMMAND_ONLY)) && exit 0
 
-have() { command -v "$1" >/dev/null 2>&1; }
-
-# tool name -> apt package (Kali / Debian)
-declare -A APT_PKG=(
-  [amass]=amass [subfinder]=subfinder [dnsx]=dnsx [httpx-toolkit]=httpx-toolkit [nmap]=nmap
-  [ffuf]=ffuf [whatweb]=whatweb [katana]=katana [nuclei]=nuclei [whois]=whois [massdns]=massdns
-  [arjun]=arjun [chromium]=chromium
+# command to look for | apt package | binary Go builds | Go module
+# apt is used when the distribution has the package; otherwise Go, if a module is given.
+TOOLS=(
+  "whois|whois||"
+  "nmap|nmap||"
+  "massdns|massdns||"
+  "whatweb|whatweb||"
+  "arjun|arjun||"
+  "chromium|chromium||"
+  "amass|amass||"
+  "trufflehog|trufflehog||"
+  "gitleaks|gitleaks||"
+  "subfinder|subfinder|subfinder|github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest"
+  "dnsx|dnsx|dnsx|github.com/projectdiscovery/dnsx/cmd/dnsx@latest"
+  "httpx-toolkit|httpx-toolkit|httpx|github.com/projectdiscovery/httpx/cmd/httpx@latest"
+  "katana|katana|katana|github.com/projectdiscovery/katana/cmd/katana@latest"
+  "nuclei|nuclei|nuclei|github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest"
+  "naabu|naabu|naabu|github.com/projectdiscovery/naabu/v2/cmd/naabu@latest"
+  "ffuf|ffuf|ffuf|github.com/ffuf/ffuf/v2@latest"
+  "assetfinder|assetfinder|assetfinder|github.com/tomnomnom/assetfinder@latest"
+  # No usable package: Kali's getallurls is gau 1.x under another name.
+  "gau||gau|github.com/lc/gau/v2/cmd/gau@latest"
+  "alterx||alterx|github.com/projectdiscovery/alterx/cmd/alterx@latest"
+  "puredns||puredns|github.com/d3mondev/puredns/v2@latest"
+  "tlsx||tlsx|github.com/projectdiscovery/tlsx/cmd/tlsx@latest"
 )
-# tool name -> go module
-declare -A GO_PKG=(
-  [assetfinder]=github.com/tomnomnom/assetfinder@latest
-  [gau]=github.com/lc/gau/v2/cmd/gau@latest
-  [alterx]=github.com/projectdiscovery/alterx/cmd/alterx@latest
-  [puredns]=github.com/d3mondev/puredns/v2@latest
-  [tlsx]=github.com/projectdiscovery/tlsx/cmd/tlsx@latest
-  [naabu]=github.com/projectdiscovery/naabu/v2/cmd/naabu@latest
-)
 
-missing_apt=()
-for tool in "${!APT_PKG[@]}"; do
-  have "$tool" || missing_apt+=("${APT_PKG[$tool]}")
+HAVE_APT=0
+command -v apt-get >/dev/null 2>&1 && command -v apt-cache >/dev/null 2>&1 && HAVE_APT=1
+apt_has() {
+  ((HAVE_APT)) || return 1
+  local cand
+  cand="$(apt-cache policy "$1" 2>/dev/null | sed -n 's/^ *Candidate: //p')"
+  [[ -n "$cand" && "$cand" != "(none)" ]]
+}
+
+apt_pkgs=() go_tools=() unavailable=()
+for row in "${TOOLS[@]}"; do
+  IFS='|' read -r cmd pkg gobin module <<< "$row"
+  have "$cmd" && continue
+  [[ -n "$gobin" && -x "$BIN/$gobin" ]] && continue
+  if [[ -n "$pkg" ]] && apt_has "$pkg"; then apt_pkgs+=("$pkg")
+  elif [[ -n "$module" ]]; then go_tools+=("$gobin|$module")
+  else unavailable+=("$cmd")
+  fi
 done
-if ((${#missing_apt[@]})); then
+# Go is only needed when something has to be built.
+if ((${#go_tools[@]})) && ! have go && apt_has golang-go; then apt_pkgs+=(golang-go); fi
+
+if ((${#apt_pkgs[@]})); then
   if ((APT)); then
-    sudo apt update && sudo apt install -y "${missing_apt[@]}"
+    echo "apt install ${apt_pkgs[*]}"
+    sudo apt-get update && sudo apt-get install -y "${apt_pkgs[@]}" || echo "  apt did not finish; see above"
   else
     echo "Missing packaged tools. Install them with:"
-    echo "  sudo apt install ${missing_apt[*]}"
-    echo "or re-run:  ./install.sh --apt"
+    echo "  sudo apt install ${apt_pkgs[*]}"
   fi
 fi
 
-for tool in "${!GO_PKG[@]}"; do
-  have "$tool" && continue
+if ((${#go_tools[@]})); then
   if have go; then
-    echo "go install ${GO_PKG[$tool]}"
-    # naabu links against libpcap; without its headers it still builds, and
-    # works, as a pure-Go connect scanner.
-    go install "${GO_PKG[$tool]}" || CGO_ENABLED=0 go install "${GO_PKG[$tool]}" || echo "  failed to install $tool"
+    # Build outside the home directory: module cache, build cache and binaries
+    # all live in one temporary folder that is deleted afterwards.
+    WORK="$(mktemp -d)" || exit 1
+    trap 'rm -rf "$WORK"' EXIT
+    built=()
+    for entry in "${go_tools[@]}"; do
+      IFS='|' read -r gobin module <<< "$entry"
+      echo "go install $module"
+      goenv=(env "PATH=$SEARCH" "GOBIN=$WORK/bin" "GOPATH=$WORK/gopath" "GOCACHE=$WORK/cache" GOFLAGS=-modcacherw)
+      # naabu links against libpcap; without its headers it still builds, and
+      # works, as a pure-Go connect scanner.
+      if "${goenv[@]}" go install "$module" || "${goenv[@]}" CGO_ENABLED=0 go install "$module"; then
+        as_owner "$BIN" install -m 755 "$WORK/bin/$gobin" "$BIN/$gobin" && built+=("$gobin") && echo "  installed $BIN/$gobin"
+      else
+        echo "  failed to build $gobin"
+      fi
+    done
+    if ((${#built[@]})); then
+      as_owner "$MANIFEST" mkdir -p "$(dirname "$MANIFEST")"
+      { [[ -f "$MANIFEST" ]] && cat "$MANIFEST"; printf '%s\n' "${built[@]}"; } | sort -u > "$WORK/manifest"
+      as_owner "$MANIFEST" install -m 644 "$WORK/manifest" "$MANIFEST"
+    fi
   else
-    echo "$tool is missing and Go is not installed (sudo apt install golang-go)"
+    names=(); for entry in "${go_tools[@]}"; do names+=("${entry%%|*}"); done
+    echo "Not packaged, and Go is not installed to build them: ${names[*]}"
+    echo "  install Go (sudo apt install golang-go) and run ./install.sh again"
   fi
-done
+fi
+
+((${#unavailable[@]})) && echo "No package found for: ${unavailable[*]} (their stages are skipped)"
 
 echo
 echo "Done. Check with:  reconwatch --doctor"
