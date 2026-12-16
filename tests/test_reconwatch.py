@@ -1047,5 +1047,51 @@ class EndToEndTests(unittest.TestCase):
                 self._run(*argv)
 
 
+class InstallTests(unittest.TestCase):
+    def test_data_directory_comes_from_the_environment(self):
+        with mock.patch.dict(os.environ, {"RECONWATCH_DATA": "/srv/recon"}):
+            self.assertEqual(cli.build_parser().parse_args([]).output, "/srv/recon")
+            self.assertEqual(cli.build_parser().parse_args(["-o", "here"]).output, "here")
+        with mock.patch.dict(os.environ, {"RECONWATCH_DATA": ""}):
+            self.assertEqual(cli.build_parser().parse_args([]).output, "data")
+
+    def test_install_sh_sets_up_a_command_that_runs_from_anywhere(self):
+        import subprocess
+        repo = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "XDG_CONFIG_HOME": home + "/.config", "PATH": "/usr/bin:/bin"}
+
+            def install(*flags):
+                return subprocess.run(["bash", str(repo / "install.sh"), *flags], env=env, cwd=home,
+                                      capture_output=True, text=True, timeout=60)
+            self.assertEqual(install("--command").returncode, 0)
+            self.assertEqual(install("--command").returncode, 0)        # a second run adds nothing
+            launcher = Path(home, ".local/bin/reconwatch")
+            rc = Path(home, ".bashrc").read_text()
+            self.assertEqual(rc.count(".local/bin"), 1)
+            self.assertIn("go/bin", rc)
+
+            # From another folder: the code is found, and data stays with the project.
+            show = "import os; print(os.environ['RECONWATCH_DATA'])"
+            for cmd, want in ((["--version"], "reconwatch "), (["-h"], "--profile")):
+                out = subprocess.run([str(launcher), *cmd], env=env, cwd=home, capture_output=True, text=True, timeout=60)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertIn(want, out.stdout)
+            text = launcher.read_text()
+            self.assertIn('RECONWATCH_DATA="${RECONWATCH_DATA:-$REPO/data}"', text)
+            probe = text.replace('exec python3 -m reconwatch "$@"', f'exec python3 -c "{show}"')
+            Path(home, "probe").write_text(probe)
+            out = subprocess.run(["bash", str(Path(home, "probe"))], env=env, cwd=home, capture_output=True, text=True)
+            self.assertEqual(out.stdout.strip(), str(repo / "data"))
+
+            # A command that someone else installed is left alone.
+            launcher.write_text("#!/bin/sh\necho other\n")
+            self.assertIn("leaving it alone", install("--command").stdout)
+            self.assertEqual(launcher.read_text(), "#!/bin/sh\necho other\n")
+            self.assertEqual(install("--uninstall").returncode, 0)
+            self.assertTrue(launcher.exists())
+            self.assertNotIn("reconwatch", Path(home, ".bashrc").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

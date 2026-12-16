@@ -783,7 +783,7 @@ def _leads(s: dict) -> str:
         P.append(_sub("Worth a manual look"))
         if todo:
             P.append(_table(["Item", "Why"], [[_link(a["item"]), _e(a["why"])] for a in todo]))
-        P.append('<p class="note">Checked one? <code>python3 -m reconwatch -n '
+        P.append('<p class="note">Checked one? <code>reconwatch -n '
                  f'{_e(s["workspace"])} --reviewed ITEM</code> moves it out of this list in later reports.</p>')
         if done:
             P.append(f'<details class="done"><summary>{len(done)} reviewed</summary>' + _table(

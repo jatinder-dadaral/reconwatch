@@ -38,10 +38,26 @@ The report above is from the built-in lab; the full files are in [`examples/`](e
 ## Install
 
 ```bash
-./install.sh            # Go tools into your home directory
+git clone https://github.com/jatinder544/reconwatch && cd reconwatch   # wherever you keep it
+./install.sh            # the reconwatch command, and Go tools into your home directory
 ./install.sh --apt      # also the packaged tools, with sudo apt
-python3 -m reconwatch --doctor
+reconwatch --doctor     # in a new terminal
 ```
+
+`install.sh` puts a `reconwatch` command in `~/.local/bin` and adds that folder
+(and `~/go/bin`, where the Go tools land) to your PATH for bash, zsh and fish,
+so the command works from any directory once you open a new terminal.
+
+- The command runs the code in this folder, so `git pull` updates it. Run
+  `./install.sh --command` again only if you move the folder.
+- Runs are saved in this folder's `data/` directory wherever you start the
+  command, so later runs still compare against earlier ones. Use `-o DIR` or
+  set `RECONWATCH_DATA` to keep them somewhere else.
+- File options such as `--scope scope.txt` are relative to the directory you
+  are in.
+- `./install.sh --command` installs only the command; `./install.sh --uninstall`
+  removes it and the PATH lines. `python3 -m reconwatch` from this folder keeps
+  working without any install.
 
 A missing tool never stops a run: its stage is skipped and the report says so.
 
@@ -49,44 +65,45 @@ subfinder finds far more with API keys. `--doctor` warns when
 `~/.config/subfinder/provider-config.yaml` has none; the free tiers of GitHub,
 SecurityTrails, Chaos, VirusTotal and Shodan are worth adding.
 
-Optional, to get a `reconwatch` command: `pipx install .` (or `pip install -e .` in a venv).
-
 ## Usage
 
 ```bash
 # One domain: subdomains, DNS, ports, live hosts, tech, URLs, screenshots
-python3 -m reconwatch example.com
+reconwatch example.com
 
 # No traffic to the target at all (whois, passive sources, DNS, archives)
-python3 -m reconwatch example.com -p passive
+reconwatch example.com -p passive
 
 # Everything, including amass, permutation brute force, ffuf and nuclei
-python3 -m reconwatch example.com -p full
+reconwatch example.com -p full
 
 # An IP, a network, a service on a specific port, or a mix
-python3 -m reconwatch 203.0.113.10
-python3 -m reconwatch 203.0.113.0/28 app.example.com 198.51.100.7:8443
+reconwatch 203.0.113.10
+reconwatch 203.0.113.0/28 app.example.com 198.51.100.7:8443
 
 # A list of targets, kept under one workspace name
-python3 -m reconwatch -l targets.txt -n acme
+reconwatch -l targets.txt -n acme
 
 # A bug bounty programme: its scope rules, its required header, gentle rate
-python3 -m reconwatch example.com --scope scope.txt -H 'X-Bug-Bounty: yourname' --rate-limit 10
+reconwatch example.com --scope scope.txt -H 'X-Bug-Bounty: yourname' --rate-limit 10
 
 # Draft that scope file from a public HackerOne or Bugcrowd programme
-python3 -m reconwatch --import-scope hackerone:HANDLE
+reconwatch --import-scope hackerone:HANDLE
 
 # Pick stages yourself
-python3 -m reconwatch example.com --skip whatweb,screenshots
-python3 -m reconwatch example.com --only subfinder,dnsx,httpx
+reconwatch example.com --skip whatweb,screenshots
+reconwatch example.com --only subfinder,dnsx,httpx
 ```
 
 Run the same command again later and the report opens with "New since last
 run" (see [What a later run reports](#what-a-later-run-reports)). For daily monitoring, add a cron entry and a webhook (Discord, Slack, Telegram or ntfy):
 
 ```cron
-0 6 * * * cd /path/to/reconwatch && python3 -m reconwatch -c acme.toml >> cron.log 2>&1
+0 6 * * * $HOME/.local/bin/reconwatch -c /path/to/acme.toml >> $HOME/reconwatch-cron.log 2>&1
 ```
+
+Cron has a short PATH, so give the command's full path as above; the command
+itself then finds the Go tools in `~/go/bin`.
 
 `acme.toml` holds the targets, scope, header and webhook for that programme
 (see [Running it unattended](#running-it-unattended)).
@@ -183,9 +200,9 @@ them are left out.
 Once you have checked an item, mark it and it stops asking for attention:
 
 ```bash
-python3 -m reconwatch example.com --reviewed https://app.example.com/.env
-python3 -m reconwatch -n acme --reviewed dangling.example.com --reviewed 203.0.113.7:6379/tcp
-python3 -m reconwatch -n acme --unreviewed dangling.example.com
+reconwatch example.com --reviewed https://app.example.com/.env
+reconwatch -n acme --reviewed dangling.example.com --reviewed 203.0.113.7:6379/tcp
+reconwatch -n acme --unreviewed dangling.example.com
 ```
 
 Give the item as the report shows it (the Item or "Matched at" column). It
@@ -383,7 +400,7 @@ listed under `github.noise` in `summary.json` so you can check them. Bucket
 | `--keep N` | 0 (everything) | Keep the run folders of the newest N runs |
 | `--resume` | | Continue the last run if it was interrupted |
 
-`python3 -m reconwatch -h` lists the rest.
+`reconwatch -h` lists the rest.
 
 ## Output
 
@@ -405,7 +422,7 @@ data/<workspace>/
 
 ```bash
 ./lab/start-lab.sh                                    # terminal 1: misconfigured local web server
-python3 -m reconwatch 127.0.0.1:8765 -y -p full       # terminal 2
+reconwatch 127.0.0.1:8765 -y -p full       # terminal 2
 ```
 
 ## How it is built

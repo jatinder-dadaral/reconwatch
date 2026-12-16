@@ -180,5 +180,5 @@ def run(spec: str, say=print) -> int:
         f"{stats['unsupported']} entries not imported (listed as comments).")
     say("Read it against the programme page before use. Then, for example:")
     roots = " ".join(stats["roots"][:3]) or "TARGET"
-    say(f"  python3 -m reconwatch {roots} --scope {path}")
+    say(f"  reconwatch {roots} --scope {path}")
     return 0

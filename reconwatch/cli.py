@@ -40,7 +40,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="TOML file of options for one programme (targets, scope, header, webhook, ...); "
                         "options on the command line win")
     p.add_argument("-n", "--name", help="workspace name (default: the target, or the list file's name)")
-    p.add_argument("-o", "--output", default="data", metavar="DIR", help="base data directory (default: data)")
+    p.add_argument("-o", "--output", default=os.environ.get("RECONWATCH_DATA") or "data", metavar="DIR",
+                   help="base data directory (default: $RECONWATCH_DATA, else ./data; the command that "
+                        "install.sh sets up points it at the project's data folder)")
     p.add_argument("-p", "--profile", choices=sorted(PROFILES), default="default",
                    help="passive: no traffic to the target; default: + tlsx, naabu, nmap, httpx, screenshots, "
                         "whatweb, katana, js, urlcheck; full: + amass, alterx/puredns, ffuf, arjun and nuclei")
