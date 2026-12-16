@@ -38,7 +38,7 @@ The report above is from the built-in lab; the full files are in [`examples/`](e
 ## Install
 
 ```bash
-git clone https://github.com/jatinder544/reconwatch && cd reconwatch   # wherever you keep it
+git clone https://github.com/jatinder-dadaral/reconwatch && cd reconwatch   # wherever you keep it
 ./install.sh            # the reconwatch command, and Go tools into your home directory
 ./install.sh --apt      # also the packaged tools, with sudo apt
 reconwatch --doctor     # in a new terminal
