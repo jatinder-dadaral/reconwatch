@@ -1,11 +1,11 @@
 # Recon report: 127.0.0.1
 
-Run #1 started 2026-12-07T12:38:39+05:30, took 589.6 s, profile `full`.
+Run #1 started 2026-12-16T12:38:06+05:30, took 611.0 s, profile `full`.
 
 Targets: 127.0.0.1  
 Scope: 127.0.0.1/32
 
-**0** subdomains (0 resolve), **1** open ports, **1** live web services, **6** URLs (3 interesting endpoints), **7** fuzzed paths.
+**0** subdomains (0 resolve), **1** open ports, **1** live web services, **5** URLs (3 interesting endpoints), **7** fuzzed paths.
 
 ## New since last run
 
@@ -36,13 +36,13 @@ Template matches. Confirm each one by hand before reporting it.
 
 | URL | Status | Title | Server | Technologies | IP | CDN | First seen |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| http://127.0.0.1:8765 | 200 | Staging Admin Login | SimpleHTTP/0.6 Python/3.14.8 | Python:3.14.8, SimpleHTTP:0.6, HTTPServer[SimpleHTTP/0.6 Python/3.14.8], PasswordField[pass], Python[3.14.8] | 127.0.0.1 |  | 2026-12-07 |
+| http://127.0.0.1:8765 | 200 | Staging Admin Login | SimpleHTTP/0.6 Python/3.14.8 | Python:3.14.8, SimpleHTTP:0.6, HTTPServer[SimpleHTTP/0.6 Python/3.14.8], PasswordField[pass], Python[3.14.8] | 127.0.0.1 |  | 2026-12-16 |
 
 ## Open ports
 
 | IP | Port | Service | First seen |
 | --- | --- | --- | --- |
-| 127.0.0.1 | 5432/tcp | postgresql PostgreSQL DB | 2026-12-07 |
+| 127.0.0.1 | 5432/tcp | postgresql PostgreSQL DB | 2026-12-16 |
 
 ## Interesting endpoints
 
@@ -108,19 +108,20 @@ Parameters these endpoints react to although no collected URL uses them.
 | amass | skipped | no domain targets | 0.0 |
 | crtsh | skipped | no domain targets | 0.0 |
 | alterx | skipped | no domain targets | 0.0 |
-| dnsx | ok | 0 of 0 names resolve, 0 of 1 IPs have reverse DNS | 0.8 |
-| tlsx | ok | 0 certificates read from 2 hosts, 0 new in-scope names | 0.9 |
-| naabu | ok | 1 open ports on 1 of 1 IPs | 4.2 |
+| github | skipped | no organisation given (use --github ORG) | 0.0 |
+| dnsx | ok | 0 of 0 names resolve, 0 of 1 IPs have reverse DNS | 0.9 |
+| tlsx | ok | 0 certificates read from 2 hosts, 0 new in-scope names | 0.8 |
+| naabu | ok | 1 open ports on 1 of 1 IPs | 4.3 |
 | nmap | ok | services identified on 1 ports of 1 IPs | 6.5 |
-| httpx | ok | 1 live web services from 2 candidates | 9.0 |
+| httpx | ok | 1 live web services from 2 candidates | 3.5 |
 | screenshots | ok | 1 screenshots of 1 services | 0.0 |
-| whatweb | ok | fingerprinted 1 of 1 services | 1.4 |
+| whatweb | ok | fingerprinted 1 of 1 services | 3.4 |
 | gau | skipped | no domain targets | 0.0 |
-| katana | ok | 6 in-scope URLs | 12.8 |
+| katana | ok | 5 in-scope URLs | 12.6 |
 | js | ok | 1 of 1 files read, 2 endpoints, 1 possible secrets | 2.5 |
-| urlcheck | ok | 1 of 3 endpoints still answer | 2.7 |
-| ffuf | ok | 7 paths on 1 of 1 services (common.txt) | 95.2 |
-| arjun | ok | 1 hidden parameters on 1 of 1 endpoints tested (1 candidates) | 3.0 |
+| urlcheck | ok | 1 of 3 endpoints still answer | 2.5 |
+| ffuf | ok | 7 paths on 1 of 1 services (common.txt) | 95.1 |
+| arjun | ok | 1 hidden parameters on 1 of 1 endpoints tested (1 candidates) | 3.2 |
 | nuclei-templates | ok | templates are up to date | 1.0 |
-| nuclei | ok | 4 findings on 1 services | 448.7 |
+| nuclei | ok | 4 findings on 1 services | 473.9 |
 

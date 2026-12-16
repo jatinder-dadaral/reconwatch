@@ -952,7 +952,7 @@ def render_html(s: dict) -> str:
         add("github", len(g["secrets"]) + len(g["buckets"]) + len(g["urls"]), lambda: _github(s),
             "GitHub OSINT")
     if s["hosts"] or s["networks"] or s["whois"] or s["reverse_dns"]:
-        add("infra", len(s["hosts"]), lambda: _infra(s))
+        add("infra", len(s["hosts"]) or None, lambda: _infra(s))
     add("history", len(runs) if len(runs) > 1 else None, lambda: _history(s))
     tab_ids = {sid for sid, *_ in sections}
     sections.insert(0, ("overview", "Overview", "Overview", None, _overview(s, tab_ids)))

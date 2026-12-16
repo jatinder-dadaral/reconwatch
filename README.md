@@ -27,7 +27,9 @@ New and changed assets are the least tested ones, so that is where the bugs are.
 
 Pure Python standard library. No `pip install` needed.
 
-![Example report](docs/report.png)
+![Example report: overview](docs/report.png)
+
+![Example report: findings](docs/report-findings.png)
 
 The report above is from the built-in lab; the full files are in [`examples/`](examples/).
 
